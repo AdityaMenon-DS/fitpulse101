@@ -14,6 +14,7 @@ Log your lifts, track what you eat across four cuisines, record your sleep, and 
 - Every exercise has a ▶ demo video (YouTube) so you can check your form
 - Reusable routines (Push / Pull / Legs starters included), full session history you can edit or delete
 - Progress tracking: volume, personal records, estimated 1RM, weekly streak
+- 
 
 **Nutrition**
 - Meal diary (breakfast, lunch, dinner, snacks)
