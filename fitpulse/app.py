@@ -62,7 +62,7 @@ def close_db(_exc):
 def init_db():
     if ON_VERCEL and not dbm.USE_PG:
         raise RuntimeError("Set DATABASE_URL (Postgres) in your Vercel project settings; SQLite can't persist on Vercel.")
-    db = dbm.connect(app.config["DB_PATH"])
+    db = dbm.connect(app.config["DB_PATH"], direct=True)
     try:
         with open(os.path.join(BASE_DIR, "schema.sql")) as f:
             schema = f.read()
@@ -902,6 +902,15 @@ def index():
     return send_from_directory(app.static_folder, "index.html")
 
 
+@app.after_request
+def _headers(resp):
+    if request.path in ("/sw.js", "/manifest.webmanifest", "/", "/index.html"):
+        resp.headers["Cache-Control"] = "no-cache"
+    if request.path == "/sw.js":
+        resp.headers["Service-Worker-Allowed"] = "/"
+    return resp
+
+
 @app.errorhandler(404)
 def not_found(e):
     if request.path.startswith("/api/"):
@@ -909,7 +918,31 @@ def not_found(e):
     return send_from_directory(app.static_folder, "index.html")
 
 
-init_db()
+_ready = False
+
+
+def _setup():
+    global _ready
+    init_db()
+    _ready = True
+
+
+@app.before_request
+def _ensure_db():
+    """On Postgres, set up tables lazily on the first request so a setup problem is reported, not a crashed import."""
+    if _ready or not dbm.USE_PG:
+        return None
+    try:
+        _setup()
+    except Exception:
+        import traceback
+        traceback.print_exc()  # full details go to the Vercel logs
+        return err("Database setup failed. Check the Vercel logs.", 500)
+    return None
+
+
+if not dbm.USE_PG:
+    _setup()
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(os.environ.get("PORT", 5000)), debug=os.environ.get("FLASK_DEBUG") == "1")
