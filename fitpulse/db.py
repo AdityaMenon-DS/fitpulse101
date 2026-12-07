@@ -13,6 +13,11 @@ if _url.startswith("postgres://"):
     _url = "postgresql://" + _url[len("postgres://"):]
 DATABASE_URL = _url
 USE_PG = bool(DATABASE_URL)
+# Neon also provides a direct (non-pooled) URL; it's better for one-off setup work such as creating tables.
+_direct = os.environ.get("DATABASE_URL_UNPOOLED") or os.environ.get("POSTGRES_URL_NON_POOLING") or DATABASE_URL
+if _direct.startswith("postgres://"):
+    _direct = "postgresql://" + _direct[len("postgres://"):]
+DIRECT_URL = _direct
 
 if USE_PG:
     import psycopg
@@ -78,9 +83,10 @@ class PgCursor:
 
 
 class PgConn:
-    def __init__(self):
+    def __init__(self, url=None):
         # prepare_threshold=None: safe behind Neon's pooled (pgbouncer) connection string
-        self._c = psycopg.connect(DATABASE_URL, row_factory=_row_factory, prepare_threshold=None)
+        self._c = psycopg.connect(url or DATABASE_URL, row_factory=_row_factory, prepare_threshold=None,
+                                  connect_timeout=15)
 
     def _run(self, fn):
         try:
@@ -119,15 +125,20 @@ class PgConn:
         self._c.rollback()
 
     def close(self):
+        # never raise from cleanup: a broken connection must not hide the real error
         try:
             self._c.rollback()  # discard anything uncommitted
-        finally:
+        except Exception:
+            pass
+        try:
             self._c.close()
+        except Exception:
+            pass
 
 
-def connect(sqlite_path):
+def connect(sqlite_path, direct=False):
     if USE_PG:
-        return PgConn()
+        return PgConn(DIRECT_URL if direct else DATABASE_URL)
     conn = sqlite3.connect(sqlite_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
