@@ -12,6 +12,16 @@ CREATE TABLE IF NOT EXISTS users (
     weight_unit    TEXT NOT NULL DEFAULT 'kg' CHECK (weight_unit IN ('kg','lb')),
     sleep_target_h REAL NOT NULL DEFAULT 8,
     weekly_goal    INTEGER NOT NULL DEFAULT 3,
+    -- nutrition goal calculator inputs and resulting targets (all optional)
+    sex            TEXT CHECK (sex IN ('male','female','other')),
+    age            INTEGER,
+    height_cm      REAL,
+    weight_kg      REAL,
+    activity       TEXT,
+    diet_goal      TEXT CHECK (diet_goal IN ('cut','maintain','bulk')),
+    protein_target INTEGER,
+    carb_target    INTEGER,
+    fat_target     INTEGER,
     created_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

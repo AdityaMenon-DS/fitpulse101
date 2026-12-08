@@ -158,7 +158,8 @@ const DashboardView = {
         <div class="card"><h3>Calories today</h3>
           <div class="row between"><div class="stat">{{ nf(Math.round(d.nutrition.totals.calories)) }}<small>/ {{ d.nutrition.target }} kcal</small></div><div class="muted">{{ d.nutrition.remaining >= 0 ? d.nutrition.remaining + ' left' : Math.abs(d.nutrition.remaining) + ' over' }}</div></div>
           <div class="bar" :class="{over}" style="margin-top:12px"><i :style="{width: calPct+'%'}"></i></div>
-          <div class="macros"><div><span class="dot" style="background:var(--blue)"></span>Protein<b>{{ nf(d.nutrition.totals.protein) }} g</b></div><div><span class="dot" style="background:var(--orange)"></span>Carbs<b>{{ nf(d.nutrition.totals.carbs) }} g</b></div><div><span class="dot" style="background:var(--pink)"></span>Fats<b>{{ nf(d.nutrition.totals.fats) }} g</b></div></div>
+          <div class="macros"><div><span class="dot" style="background:var(--blue)"></span>Protein<b>{{ nf(d.nutrition.totals.protein) }}<small v-if="d.nutrition.targets.protein"> / {{ d.nutrition.targets.protein }} g</small><small v-else> g</small></b></div><div><span class="dot" style="background:var(--orange)"></span>Carbs<b>{{ nf(d.nutrition.totals.carbs) }}<small v-if="d.nutrition.targets.carbs"> / {{ d.nutrition.targets.carbs }} g</small><small v-else> g</small></b></div><div><span class="dot" style="background:var(--pink)"></span>Fats<b>{{ nf(d.nutrition.totals.fats) }}<small v-if="d.nutrition.targets.fat"> / {{ d.nutrition.targets.fat }} g</small><small v-else> g</small></b></div></div>
+          <div v-if="!d.nutrition.targets.goal" class="notice" style="margin-top:10px">Bulking, cutting or maintaining? <a href="#settings" @click.prevent="go('settings')">Get calorie and macro targets for your goal</a>.</div>
           <div v-if="d.nutrition.totals.macro_coverage < 1" class="small muted" style="margin-top:8px">Macros cover {{ Math.round(d.nutrition.totals.macro_coverage*100) }}% of today's entries (some foods have no macro data).</div>
           <div class="small muted" style="margin-top:8px">Nutrition values are estimates and vary by recipe, portion and preparation.</div></div>
         <div class="card"><h3>Personal records</h3>
@@ -376,6 +377,10 @@ const NutritionView = {
     watch(date, load);
     const pct = computed(() => day.value ? Math.min(100, (day.value.totals.calories / day.value.target) * 100) : 0);
     const over = computed(() => day.value && day.value.totals.calories > day.value.target);
+    const macroRows = computed(() => !day.value ? [] : [
+      { key: 'p', label: 'Protein', value: day.value.totals.protein, target: day.value.targets.protein, color: 'var(--blue)' },
+      { key: 'c', label: 'Carbs', value: day.value.totals.carbs, target: day.value.targets.carbs, color: 'var(--orange)' },
+      { key: 'f', label: 'Fats', value: day.value.totals.fats, target: day.value.targets.fat, color: 'var(--pink)' }]);
 
     /* search / add */
     const adding = ref(null); // meal key
@@ -403,7 +408,7 @@ const NutritionView = {
     const hist = ref([]);
     async function loadHistory() { hist.value = await api('/food-logs/history?days=14'); }
     const histBars = computed(() => hist.value.map(h => ({ label: fmtDate(h.date), value: h.calories })));
-    return { date, day, err, meals, MEAL_LABELS, pct, over, adding, q, cuisine, foods, cuisines, chosen, servings, openAdd, addEntry, delEntry, updServings, showCustom, cf, saveCustom, delCustom, histBars, nf, fmtLong, shift: n => (date.value = shiftDate(date.value, n)), today: todayISO, state };
+    return { date, day, err, meals, MEAL_LABELS, pct, over, macroRows, adding, q, cuisine, foods, cuisines, chosen, servings, openAdd, addEntry, delEntry, updServings, showCustom, cf, saveCustom, delCustom, histBars, nf, fmtLong, shift: n => (date.value = shiftDate(date.value, n)), today: todayISO, state };
   },
   template: `
   <div>
@@ -416,7 +421,10 @@ const NutritionView = {
         <div class="card"><h3>Daily summary</h3>
           <div class="row between"><div class="stat">{{ nf(Math.round(day.totals.calories)) }}<small>/ {{ day.target }} kcal</small></div><div :style="{color: over ? 'var(--orange)' : 'var(--ok)'}"><b>{{ day.remaining >= 0 ? day.remaining+' kcal left' : Math.abs(day.remaining)+' kcal over' }}</b></div></div>
           <div class="bar" :class="{over}" style="margin-top:12px"><i :style="{width: pct+'%'}"></i></div>
-          <div class="macros"><div><span class="dot" style="background:var(--blue)"></span>Protein<b>{{ nf(day.totals.protein) }} g</b></div><div><span class="dot" style="background:var(--orange)"></span>Carbs<b>{{ nf(day.totals.carbs) }} g</b></div><div><span class="dot" style="background:var(--pink)"></span>Fats<b>{{ nf(day.totals.fats) }} g</b></div></div>
+          <div class="stack" style="margin-top:12px">
+            <div v-for="m in macroRows" :key="m.key"><div class="row between small"><span><span class="dot" :style="{background:m.color}"></span>{{ m.label }}</span><span><b>{{ nf(m.value) }}</b><span v-if="m.target"> / {{ m.target }} g</span><span v-else> g</span></span></div>
+              <div v-if="m.target" class="bar" style="height:7px;margin-top:4px" role="progressbar" :aria-valuenow="m.value" :aria-valuemax="m.target"><i :style="{width: Math.min(100, m.value/m.target*100)+'%', background:m.color}"></i></div></div></div>
+          <div v-if="!day.targets.protein" class="small muted" style="margin-top:8px">No macro targets yet. <a href="#settings">Set your goal in Settings</a> to get protein, carb and fat targets.</div>
           <div v-if="day.totals.macro_coverage < 1" class="small muted" style="margin-top:8px">Macros include {{ Math.round(day.totals.macro_coverage*100) }}% of entries – custom foods without macro data aren't counted.</div></div>
         <div class="card"><h3>Calories, last 14 days</h3><BarChart :bars="histBars" :target="day.target" color="#c6ff3d" unit="kcal" label="Daily calories"/><div class="small muted">Dashed line = your target.</div></div>
       </div>
@@ -523,6 +531,32 @@ const SettingsView = {
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'fitpulse-my-data.json'; a.click(); URL.revokeObjectURL(a.href);
     }
     async function del() { if (!confirm('Permanently delete your account and ALL your data? This cannot be undone.')) return; await api('/me', { method: 'DELETE' }); logout(); }
+    // nutrition goal calculator
+    const KG_PER_LB = 0.45359237;
+    const unit = computed(() => f.weight_unit);
+    const calc = reactive({ goal: f.diet_goal || 'maintain', sex: f.sex || '', age: f.age || '', height: f.height_cm || '',
+      weight: f.weight_kg ? Math.round((f.weight_unit === 'lb' ? f.weight_kg / KG_PER_LB : f.weight_kg) * 10) / 10 : '', activity: f.activity || 'moderate' });
+    const result = ref(null), calcErr = ref('');
+    const ready = computed(() => calc.sex && calc.age && calc.height && calc.weight && calc.activity);
+    let ct;
+    async function runCalc() {
+      result.value = null; calcErr.value = '';
+      if (!ready.value) return;
+      const kg = f.weight_unit === 'lb' ? Number(calc.weight) * KG_PER_LB : Number(calc.weight);
+      try { result.value = await api('/targets/calculate', { method: 'POST', body: { sex: calc.sex, age: Number(calc.age), height_cm: Number(calc.height), weight_kg: kg, activity: calc.activity, goal: calc.goal } }); }
+      catch (e) { calcErr.value = e.message; }
+    }
+    watch(() => ({ ...calc, u: f.weight_unit }), () => { clearTimeout(ct); ct = setTimeout(runCalc, 250); });
+    onMounted(runCalc);
+    async function applyTargets() {
+      const r = result.value; if (!r) return;
+      const kg = f.weight_unit === 'lb' ? Number(calc.weight) * KG_PER_LB : Number(calc.weight);
+      Object.assign(f, { calorie_target: r.calories, protein_target: r.protein, carb_target: r.carbs, fat_target: r.fat,
+        sex: calc.sex, age: Number(calc.age), height_cm: Number(calc.height), weight_kg: Math.round(kg * 10) / 10, activity: calc.activity, diet_goal: calc.goal });
+      await save();
+    }
+    const GOALS = [['cut', 'Cut', 'Lose fat'], ['maintain', 'Maintain', 'Stay the same'], ['bulk', 'Bulk', 'Build muscle']];
+    const ACTS = [['sedentary', 'Little or no exercise'], ['light', 'Train 1–3 days a week'], ['moderate', 'Train 3–5 days a week'], ['high', 'Train 6–7 days a week'], ['athlete', 'Hard daily training / physical job']];
     // install-as-app card
     const canInstall = ref(!!window.__fpInstall);
     const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -531,16 +565,40 @@ const SettingsView = {
     window.addEventListener('fp-install-ready', onReady);
     onUnmounted(() => window.removeEventListener('fp-install-ready', onReady));
     async function install() { const e = window.__fpInstall; if (!e) return; e.prompt(); await e.userChoice; window.__fpInstall = null; canInstall.value = false; }
-    return { f, err, save, exportData, del, canInstall, standalone, isIOS, install };
+    return { f, err, save, exportData, del, canInstall, standalone, isIOS, install, calc, result, calcErr, ready, applyTargets, GOALS, ACTS, unit, nf };
   },
   template: `
   <div class="stack" style="max-width:720px">
     <div class="pagehead"><div><h1>Settings</h1></div></div>
     <div v-if="err" class="notice err" role="alert">{{ err }}</div>
+    <div class="card stack"><h3>Nutrition goal calculator</h3>
+      <p class="muted" style="margin:0">Pick your goal and enter your details. FitPulse works out calories, protein, carbs and fats for you. Or skip it and type your own targets below.</p>
+      <div class="tabs" role="group" aria-label="Goal" style="margin:0"><button v-for="g in GOALS" :key="g[0]" :class="{on: calc.goal===g[0]}" @click="calc.goal=g[0]">{{ g[1] }} <span class="small" style="opacity:.7">· {{ g[2] }}</span></button></div>
+      <div class="grid g2">
+        <div><label for="c-sex">Sex</label><select id="c-sex" v-model="calc.sex"><option value="">Choose…</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other / prefer not to say</option></select></div>
+        <div><label for="c-age">Age (years)</label><input id="c-age" type="number" min="18" max="90" inputmode="numeric" v-model="calc.age"></div>
+        <div><label for="c-h">Height (cm)</label><input id="c-h" type="number" min="120" max="230" inputmode="decimal" v-model="calc.height"></div>
+        <div><label for="c-w">Weight ({{ unit }})</label><input id="c-w" type="number" min="30" max="660" step="0.1" inputmode="decimal" v-model="calc.weight"></div>
+      </div>
+      <div><label for="c-a">Training level (including your workouts)</label><select id="c-a" v-model="calc.activity"><option v-for="a in ACTS" :key="a[0]" :value="a[0]">{{ a[1] }}</option></select></div>
+      <div v-if="calcErr" class="notice err" role="alert">{{ calcErr }}</div>
+      <div v-else-if="!ready" class="small muted">Fill in sex, age, height and weight to see your targets.</div>
+      <div v-if="result" class="stack">
+        <div class="notice"><b>{{ result.goal === 'cut' ? 'Cutting' : result.goal === 'bulk' ? 'Bulking' : 'Maintaining' }}:</b> about {{ nf(result.tdee) }} kcal keeps your weight steady. Your target is <b>{{ nf(result.calories) }} kcal</b>
+          <span v-if="result.goal!=='maintain'"> (about {{ Math.abs(result.est_weekly_change_kg) }} kg {{ result.est_weekly_change_kg < 0 ? 'loss' : 'gain' }} per week as a rough guide)</span>.</div>
+        <div class="macros"><div><span class="dot" style="background:var(--accent)"></span>Calories<b>{{ nf(result.calories) }}</b></div><div><span class="dot" style="background:var(--blue)"></span>Protein<b>{{ result.protein }} g</b></div><div><span class="dot" style="background:var(--orange)"></span>Carbs<b>{{ result.carbs }} g</b></div><div><span class="dot" style="background:var(--pink)"></span>Fats<b>{{ result.fat }} g</b></div></div>
+        <div v-for="n in result.notes" :key="n" class="notice warn small">{{ n }}</div>
+        <div class="small muted">Method: {{ result.method }} Protein {{ result.protein_per_kg }} g per kg; fat at least 0.8 g per kg and 25% of calories; carbs fill the rest. These are estimates for healthy adults, not medical advice.</div>
+        <div><button class="btn" @click="applyTargets">Use these targets</button></div>
+      </div>
+    </div>
     <div class="card stack"><h3>Profile &amp; targets</h3>
       <div class="grid g2"><div><label for="st-n">Name</label><input id="st-n" v-model="f.name"></div><div><label>Email</label><input :value="f.email" disabled></div>
         <div><label for="st-c">Daily calorie target (kcal)</label><input id="st-c" type="number" min="800" max="6000" v-model.number="f.calorie_target"></div>
         <div><label for="st-u">Weight unit</label><select id="st-u" v-model="f.weight_unit"><option value="kg">Kilograms (kg)</option><option value="lb">Pounds (lb)</option></select></div>
+        <div><label for="st-p">Protein target (g)</label><input id="st-p" type="number" min="10" max="500" inputmode="numeric" v-model.number="f.protein_target" placeholder="optional"></div>
+        <div><label for="st-cb">Carbs target (g)</label><input id="st-cb" type="number" min="0" max="1000" inputmode="numeric" v-model.number="f.carb_target" placeholder="optional"></div>
+        <div><label for="st-f">Fats target (g)</label><input id="st-f" type="number" min="10" max="400" inputmode="numeric" v-model.number="f.fat_target" placeholder="optional"></div>
         <div><label for="st-g">Weekly workout goal (sessions)</label><input id="st-g" type="number" min="1" max="14" v-model.number="f.weekly_goal"></div>
         <div><label for="st-s">Sleep goal (hours)</label><input id="st-s" type="number" min="3" max="14" step="0.5" v-model.number="f.sleep_target_h"></div></div>
       <div class="small muted">Targets are personal preferences only. FitPulse doesn't give medical advice; talk to a professional for health decisions. Changing the weight unit doesn't convert past entries.</div>

@@ -59,6 +59,14 @@ def close_db(_exc):
         db.close()
 
 
+NEW_USER_COLS = [  # columns added after the first release; added to existing databases on startup
+    ("sex", "TEXT CHECK (sex IN ('male','female','other'))"), ("age", "INTEGER"), ("height_cm", "REAL"),
+    ("weight_kg", "REAL"), ("activity", "TEXT"),
+    ("diet_goal", "TEXT CHECK (diet_goal IN ('cut','maintain','bulk'))"),
+    ("protein_target", "INTEGER"), ("carb_target", "INTEGER"), ("fat_target", "INTEGER"),
+]
+
+
 def init_db():
     if ON_VERCEL and not dbm.USE_PG:
         raise RuntimeError("Set DATABASE_URL (Postgres) in your Vercel project settings; SQLite can't persist on Vercel.")
@@ -72,6 +80,14 @@ def init_db():
                 db.executescript(dbm.pg_schema(schema))
         else:
             db.executescript(schema)
+        if dbm.USE_PG:
+            have = {r["column_name"] for r in db.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='users'")}
+        else:
+            have = {r[1] for r in db.execute("PRAGMA table_info(users)")}
+        for col, ddl in NEW_USER_COLS:
+            if col not in have:
+                db.execute(f"ALTER TABLE users ADD COLUMN {col} {dbm.pg_schema(ddl) if dbm.USE_PG else ddl}")
         if db.execute("SELECT COUNT(*) FROM exercises WHERE user_id IS NULL").fetchone()[0] == 0:
             db.executemany(
                 "INSERT INTO exercises (exercise_name, muscle_group, equipment) VALUES (?,?,?)",
@@ -136,6 +152,9 @@ def public_user(u):
         "weight_unit": u["weight_unit"],
         "sleep_target_h": u["sleep_target_h"],
         "weekly_goal": u["weekly_goal"],
+        "sex": u["sex"], "age": u["age"], "height_cm": u["height_cm"], "weight_kg": u["weight_kg"],
+        "activity": u["activity"], "diet_goal": u["diet_goal"],
+        "protein_target": u["protein_target"], "carb_target": u["carb_target"], "fat_target": u["fat_target"],
     }
 
 
@@ -229,13 +248,111 @@ def update_me():
     unit = d.get("weight_unit", u["weight_unit"])
     if None in (target, sleep_t, goal) or unit not in ("kg", "lb"):
         return err("One of the values is out of range.")
+
+    def opt(key, lo, hi, as_int=False):  # optional number: missing -> keep, blank -> clear, else must be in range
+        if key not in d:
+            return u[key]
+        if d[key] in (None, ""):
+            return None
+        x = num(d[key], lo, hi)
+        if x is None:
+            raise ValueError(f"{key.replace('_', ' ')} is out of range.")
+        return int(round(x)) if as_int else x
+
+    try:
+        age, height, weight = opt("age", 18, 90, True), opt("height_cm", 120, 230), opt("weight_kg", 30, 300)
+        p_t, c_t, f_t = opt("protein_target", 10, 500, True), opt("carb_target", 0, 1000, True), opt("fat_target", 10, 400, True)
+    except ValueError as e:
+        return err(str(e))
+    sex = d.get("sex", u["sex"]) or None
+    activity = d.get("activity", u["activity"]) or None
+    diet_goal = d.get("diet_goal", u["diet_goal"]) or None
+    if sex not in (None, "male", "female", "other") or diet_goal not in (None, "cut", "maintain", "bulk") \
+            or activity not in (None, *ACTIVITY):
+        return err("Choose valid options for sex, training level and goal.")
     db = get_db()
     db.execute(
-        "UPDATE users SET name=?, calorie_target=?, sleep_target_h=?, weekly_goal=?, weight_unit=? WHERE user_id=?",
-        (name, int(target), sleep_t, int(goal), unit, u["user_id"]),
+        "UPDATE users SET name=?, calorie_target=?, sleep_target_h=?, weekly_goal=?, weight_unit=?,"
+        " sex=?, age=?, height_cm=?, weight_kg=?, activity=?, diet_goal=?, protein_target=?, carb_target=?, fat_target=?"
+        " WHERE user_id=?",
+        (name, int(target), sleep_t, int(goal), unit, sex, age, height, weight, activity, diet_goal, p_t, c_t, f_t,
+         u["user_id"]),
     )
     db.commit()
     return jsonify(public_user(db.execute("SELECT * FROM users WHERE user_id=?", (u["user_id"],)).fetchone()))
+
+
+# --------------------------------------------------------------------------- nutrition goal calculator
+ACTIVITY = {  # multiplier on resting energy use (BMR); weight training counts toward the level chosen
+    "sedentary": 1.2,    # little or no exercise
+    "light": 1.375,      # trains 1-3 days a week
+    "moderate": 1.55,    # trains 3-5 days a week
+    "high": 1.725,       # trains 6-7 days a week
+    "athlete": 1.9,      # hard daily training or a physical job
+}
+DIET_GOALS = {  # (calorie change vs maintenance, protein g per kg)
+    "cut": (-0.20, 2.2),
+    "maintain": (0.0, 1.8),
+    "bulk": (0.10, 1.8),
+}
+KCAL_FLOOR = {"male": 1500, "female": 1200, "other": 1350}
+
+
+def calc_targets(sex, age, height_cm, weight_kg, activity, goal):
+    """Estimate daily calories and macros. Mifflin-St Jeor BMR x activity = maintenance (TDEE);
+    cut = -20 %, bulk = +10 % (a lean bulk); protein 1.8-2.2 g/kg, fat >= 0.8 g/kg and >= 25 % of calories,
+    carbohydrate = the remaining calories. Estimates only: individual needs vary."""
+    if sex not in KCAL_FLOOR or activity not in ACTIVITY or goal not in DIET_GOALS:
+        raise ValueError("Choose your sex, training level and goal.")
+    if not (isinstance(age, (int, float)) and 18 <= age <= 90):
+        raise ValueError("This calculator is for adults aged 18-90. If you're under 18, ask a doctor or registered dietitian.")
+    if not (isinstance(height_cm, (int, float)) and 120 <= height_cm <= 230):
+        raise ValueError("Height should be between 120 and 230 cm.")
+    if not (isinstance(weight_kg, (int, float)) and 30 <= weight_kg <= 300):
+        raise ValueError("Weight should be between 30 and 300 kg.")
+    h_m = height_cm / 100
+    bmi = weight_kg / (h_m * h_m)
+    if goal == "cut" and bmi < 18.5:
+        raise ValueError("A calorie deficit isn't recommended at your current weight. Choose Maintain or Bulk, "
+                         "or talk to a doctor or dietitian.")
+    sex_term = {"male": 5, "female": -161, "other": -78}[sex]
+    bmr = 10 * weight_kg + 6.25 * height_cm - 5 * age + sex_term
+    tdee = bmr * ACTIVITY[activity]
+    change, protein_per_kg = DIET_GOALS[goal]
+    kcal = tdee * (1 + change)
+    notes = []
+    floor = max(bmr, KCAL_FLOOR[sex])
+    if kcal < floor:
+        kcal = floor
+        notes.append("Calories were raised to a safe minimum. Don't eat below this without medical supervision.")
+    kcal = round(kcal / 10) * 10
+    # very high body weights: base protein and fat on a reference weight at BMI 30 instead of total weight
+    basis = min(weight_kg, 30 * h_m * h_m)
+    protein = round(protein_per_kg * basis)
+    fat = round(max(0.8 * basis, 0.25 * kcal / 9))
+    carbs = max(0, round((kcal - 4 * protein - 9 * fat) / 4))
+    if carbs < 100:
+        notes.append("Carbs are what's left after protein and fat, so they're low here. A smaller deficit or more activity gives more room.")
+    if basis < weight_kg:
+        notes.append("Protein and fat are based on a reference weight (BMI 30), not your full body weight.")
+    weekly = round((kcal - tdee) * 7 / 7700, 2)  # rule of thumb: ~7700 kcal per kg of body weight
+    return {
+        "bmr": round(bmr), "tdee": round(tdee), "calories": int(kcal), "protein": int(protein), "carbs": int(carbs),
+        "fat": int(fat), "protein_per_kg": protein_per_kg, "est_weekly_change_kg": weekly, "bmi": round(bmi, 1),
+        "goal": goal, "notes": notes,
+        "method": "Mifflin-St Jeor BMR x activity level, then -20% (cut) / 0% (maintain) / +10% (bulk).",
+    }
+
+
+@app.post("/api/targets/calculate")
+@login_required
+def targets_calculate():
+    d = request.get_json(silent=True) or {}
+    try:
+        return jsonify(calc_targets(d.get("sex"), num(d.get("age")), num(d.get("height_cm")), num(d.get("weight_kg")),
+                                    d.get("activity"), d.get("goal")))
+    except ValueError as e:
+        return err(str(e))
 
 
 @app.get("/api/me/export")
@@ -620,6 +737,11 @@ def delete_food(fid):
     return jsonify(ok=True) if cur.rowcount else err("Custom food not found.", 404)
 
 
+def macro_targets(u):
+    return {"calories": u["calorie_target"], "protein": u["protein_target"], "carbs": u["carb_target"],
+            "fat": u["fat_target"], "goal": u["diet_goal"]}
+
+
 def _food_totals(entries):
     t = {"calories": 0.0, "protein": 0.0, "carbs": 0.0, "fats": 0.0, "macro_coverage": 0}
     complete = 0
@@ -662,7 +784,7 @@ def get_food_logs():
     totals = _food_totals(entries)
     target = g.user["calorie_target"]
     return jsonify(date=day.isoformat(), meals=meals, meal_totals=meal_totals, totals=totals, target=target,
-                   remaining=round(target - totals["calories"]))
+                   remaining=round(target - totals["calories"]), targets=macro_targets(g.user))
 
 
 @app.post("/api/food-logs")
@@ -860,6 +982,8 @@ def dashboard():
         diff = totals["calories"] - g.user["calorie_target"]
         insights.append(f"Today you've logged {round(totals['calories'])} kcal, "
                         f"{abs(round(diff))} kcal {'over' if diff > 0 else 'under'} your target (values are estimates).")
+    if entries and g.user["protein_target"] and totals["macro_coverage"] >= 0.5:
+        insights.append(f"Protein logged today: {round(totals['protein'])} g of your {g.user['protein_target']} g target.")
     if sleep["avg_min_7d"] and sleep["avg_min_prev_7d"]:
         d_ = sleep["avg_min_7d"] - sleep["avg_min_prev_7d"]
         if abs(d_) >= 15:
@@ -873,7 +997,7 @@ def dashboard():
                   "weekly": weekly, "streak_weeks": streak, "total_sessions": len(sessions),
                   "this_week_volume": round(sum(s["volume"] for s in this_week), 1)},
         strength={"prs": prs},
-        nutrition={"totals": totals, "target": g.user["calorie_target"],
+        nutrition={"totals": totals, "target": g.user["calorie_target"], "targets": macro_targets(g.user),
                    "remaining": round(g.user["calorie_target"] - totals["calories"])},
         sleep=sleep, insights=insights, weight_unit=g.user["weight_unit"],
     )

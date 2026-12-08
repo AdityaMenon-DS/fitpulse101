@@ -126,5 +126,34 @@ class FitPulseAPI(unittest.TestCase):
         self.assertIn("lifting-straps", next(x for x in p["products"] if "Straps" in x["name"])["url"])
 
 
+    def test_10_goal_calculator(self):
+        base = dict(sex="male", age=25, height_cm=180, weight_kg=80, activity="moderate")
+        r = self.post("/api/targets/calculate", {**base, "goal": "bulk"}).json
+        self.assertEqual(r["bmr"], 1805)                 # 10*80 + 6.25*180 - 5*25 + 5
+        self.assertEqual(r["tdee"], 2798)                # x 1.55
+        self.assertEqual(r["calories"], 3080)            # +10 %
+        self.assertEqual(r["protein"], 144)              # 1.8 g/kg
+        self.assertAlmostEqual(r["calories"], 4 * r["protein"] + 4 * r["carbs"] + 9 * r["fat"], delta=15)
+        cut = self.post("/api/targets/calculate", {**base, "goal": "cut"}).json
+        mnt = self.post("/api/targets/calculate", {**base, "goal": "maintain"}).json
+        self.assertLess(cut["calories"], mnt["calories"])
+        self.assertGreater(cut["protein"], mnt["protein"])  # higher protein while cutting
+        self.assertGreater(r["calories"], mnt["calories"])
+        self.assertEqual(self.post("/api/targets/calculate", {**base, "goal": "bulk", "age": 16}).status_code, 400)
+        self.assertEqual(self.post("/api/targets/calculate", {**base, "goal": "cut", "weight_kg": 45}).status_code, 400)  # BMI < 18.5
+
+    def test_11_save_targets_and_show_them(self):
+        me = self.c.put("/api/me", json={"calorie_target": 3080, "protein_target": 144, "carb_target": 430, "fat_target": 86,
+                                         "diet_goal": "bulk", "sex": "male", "age": 25, "height_cm": 180, "weight_kg": 80,
+                                         "activity": "moderate"}, headers=self.h)
+        self.assertEqual(me.status_code, 200, me.json)
+        self.assertEqual(me.json["protein_target"], 144)
+        self.assertEqual(self.get("/api/food-logs").json["targets"]["fat"], 86)
+        self.assertEqual(self.get("/api/dashboard").json["nutrition"]["targets"]["goal"], "bulk")
+        bad = self.c.put("/api/me", json={"protein_target": 9999}, headers=self.h)
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.c.put("/api/me", json={"diet_goal": "yolo"}, headers=self.h).status_code, 400)
+        self.assertIsNone(self.c.put("/api/me", json={"protein_target": ""}, headers=self.h).json["protein_target"])
+
 if __name__ == "__main__":
     unittest.main()

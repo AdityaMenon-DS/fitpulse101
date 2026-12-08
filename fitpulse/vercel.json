@@ -1,11 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
-    "api/index.py": { "includeFiles": "{schema.sql,seed_data.py,db.py,app.py}", "maxDuration": 15 }
+    "api/index.py": { "includeFiles": "{public/**,schema.sql,seed_data.py,db.py,app.py}", "maxDuration": 15 }
   },
-  "rewrites": [{ "source": "/api/:path*", "destination": "/api/index" }],
-  "headers": [
-    { "source": "/sw.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }, { "key": "Service-Worker-Allowed", "value": "/" }] },
-    { "source": "/manifest.webmanifest", "headers": [{ "key": "Content-Type", "value": "application/manifest+json" }] }
-  ]
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
 }
