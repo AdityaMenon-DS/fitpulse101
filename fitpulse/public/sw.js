@@ -1,7 +1,7 @@
 /* FitPulse service worker: app shell cached for fast, installable launches.
    User data (/api) is NEVER cached; logging needs a connection. */
-const VERSION = 'fitpulse-v2';
-const SHELL = ['/', '/style.css', '/app.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
+const VERSION = 'fitpulse-v3';
+const SHELL = ['/', '/style.css', '/theme.css', '/fx.js', '/app.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -12,6 +12,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET') return;
+  if (url.hostname === 'accounts.google.com') return;  // Google sign-in is never cached
   if (url.origin === location.origin && url.pathname.startsWith('/api/')) {
     e.respondWith(fetch(req).catch(() => new Response(JSON.stringify({ error: "You're offline. Reconnect to load or save data." }),
       { status: 503, headers: { 'Content-Type': 'application/json' } })));

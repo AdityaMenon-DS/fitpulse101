@@ -126,3 +126,11 @@ Barcode scanning, wearable sync, password reset, offline logging, charts export.
 ## Contributing
 
 Issues and pull requests are welcome. Please keep the app free of ads and tracking.
+
+## Google sign-in (optional)
+
+1. Google Cloud Console → *APIs & Services* → *Credentials* → **Create credentials → OAuth client ID** → type **Web application**.
+2. Under **Authorized JavaScript origins** add your site, e.g. `https://fitpulse101.vercel.app` (and `http://localhost:5000` for local testing). No redirect URI is needed.
+3. Copy the **Client ID** and add it in Vercel → *Settings → Environment Variables* as `GOOGLE_CLIENT_ID`, then redeploy.
+
+The "Continue with Google" button appears automatically once `GOOGLE_CLIENT_ID` is set. The server checks every Google token itself (right app, verified email, not expired). A Google sign-in with an email that already has a FitPulse account signs into that same account, so no data is duplicated.

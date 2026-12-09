@@ -95,8 +95,8 @@ class Release2(unittest.TestCase):
         before = len(call(u, "get", "/api/routines").json)
         r = call(u, "post", "/api/routines/from-template", {"split": "ppl", "equipment": ["Dumbbell"]})
         self.assertEqual(r.status_code, 201, r.json)
-        # new accounts already have starter Push/Pull/Legs routines, so these are numbered and nothing is overwritten
-        self.assertEqual([c["routine_name"] for c in r.json["created"]], ["Push (2)", "Pull (2)", "Legs (2)"])
+        # new accounts start with different default routines, so the split names are used as is
+        self.assertEqual([c["routine_name"] for c in r.json["created"]], ["Push", "Pull", "Legs"])
         routines = call(u, "get", "/api/routines").json
         self.assertEqual(len(routines), before + 3)
         push2 = [x for x in routines if x["routine_name"].startswith("Push")][-1]
@@ -243,6 +243,9 @@ class Migration(unittest.TestCase):
         self.assertEqual(c.execute("SELECT source FROM food_items WHERE food_id=2").fetchone(), ("builtin",))
         self.assertEqual(c.execute("SELECT meal_type, servings FROM food_logs").fetchall(), [("dinner", 2.0)])
         self.assertEqual(c.execute("SELECT COUNT(*) FROM workout_sessions").fetchone()[0], 1)
+        c.close(); c = sqlite3.connect(path)
+        self.assertEqual(c.execute("SELECT routine_name FROM routines WHERE user_id=1 ORDER BY routine_name").fetchall(),
+                         [("Biceps & Triceps",), ("Chest & Back",), ("Shoulders & Squats",)])  # existing users get the new defaults once
         c.execute("INSERT INTO food_logs (user_id,food_id,log_date,meal_type,servings) VALUES (1,1,'2026-12-02','mid_morning',1)")  # new meal now allowed
         self.assertEqual(c.execute("SELECT COUNT(*) FROM weight_logs").fetchone()[0], 0)  # new tables exist
         self.assertIn("recovery_hash", [r[1] for r in c.execute("PRAGMA table_info(users)")])
@@ -250,6 +253,59 @@ class Migration(unittest.TestCase):
         again = subprocess.run([sys.executable, "-c", "import app"], env=env, capture_output=True, text=True, cwd=os.path.dirname(fp.__file__))
         self.assertEqual(again.returncode, 0, again.stderr[-600:])
         self.assertEqual(c.execute("SELECT COUNT(*) FROM food_logs").fetchone()[0], 2)
+
+
+class GoogleLogin(unittest.TestCase):
+    def setUp(self):
+        self._old = (fp.GOOGLE_CLIENT_ID, fp.verify_google_credential)
+        fp.GOOGLE_CLIENT_ID = "cid.apps.googleusercontent.com"
+
+    def tearDown(self):
+        fp.GOOGLE_CLIENT_ID, fp.verify_google_credential = self._old
+
+    def test_config_and_disabled(self):
+        fp.GOOGLE_CLIENT_ID = ""
+        self.assertIsNone(C.get("/api/config").json["google_client_id"])
+        self.assertEqual(C.post("/api/auth/google", json={"credential": "x"}).status_code, 503)
+
+    def test_new_and_existing_accounts(self):
+        fp.verify_google_credential = lambda c: {"email": "G.User@Example.com", "name": "Gee User", "email_verified": "true"}
+        r = C.post("/api/auth/google", json={"credential": "tok"})
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.json["user"]["email"], "g.user@example.com")
+        self.assertTrue(r.json["recovery_code"])
+        h = {"Authorization": "Bearer " + r.json["token"]}
+        self.assertEqual(C.get("/api/routines", headers=h).status_code, 200)
+        r2 = C.post("/api/auth/google", json={"credential": "tok"})  # second time = log in, same account
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json["user"]["user_id"], r.json["user"]["user_id"])
+        # an existing password account with the same email is signed in, not duplicated
+        u = make_user("Pat")
+        fp.verify_google_credential = lambda c: {"email": u["email"], "name": "Pat", "email_verified": "true"}
+        r3 = C.post("/api/auth/google", json={"credential": "tok"})
+        self.assertEqual(r3.status_code, 200)
+
+    def test_bad_token_rejected(self):
+        fp.verify_google_credential = lambda c: None
+        self.assertEqual(C.post("/api/auth/google", json={"credential": "bad"}).status_code, 401)
+
+    def test_verifier_checks_audience_and_verified_email(self):
+        import io, json, urllib.request
+        real = urllib.request.urlopen
+        def fake(claims):
+            return lambda url, timeout=8: io.BytesIO(json.dumps(claims).encode())
+        ok = {"aud": fp.GOOGLE_CLIENT_ID, "iss": "https://accounts.google.com", "email": "a@b.com", "email_verified": "true", "exp": str(int(__import__("time").time()) + 600)}
+        try:
+            urllib.request.urlopen = fake(ok)
+            self.assertIsNotNone(fp.verify_google_credential("t"))
+            urllib.request.urlopen = fake(dict(ok, aud="someone-elses-client"))
+            self.assertIsNone(fp.verify_google_credential("t"))
+            urllib.request.urlopen = fake(dict(ok, email_verified="false"))
+            self.assertIsNone(fp.verify_google_credential("t"))
+            urllib.request.urlopen = fake(dict(ok, exp="1"))
+            self.assertIsNone(fp.verify_google_credential("t"))
+        finally:
+            urllib.request.urlopen = real
 
 
 if __name__ == "__main__":

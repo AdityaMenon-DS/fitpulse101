@@ -6,6 +6,7 @@ Env:  FITPULSE_DB (local SQLite path), FITPULSE_SECRET (token signing key),
 """
 import os
 import secrets
+import time
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 
@@ -67,7 +68,7 @@ NEW_USER_COLS = [  # columns added after the first release; added to existing da
     # release 2
     ("creatine_opt", "INTEGER NOT NULL DEFAULT 0"), ("creatine_dose_g", "REAL"), ("water_target_ml", "INTEGER"),
     ("recovery_hash", "TEXT"), ("reset_fail", "INTEGER NOT NULL DEFAULT 0"), ("reset_locked_until", "TEXT"),
-    ("token_version", "INTEGER NOT NULL DEFAULT 0"),
+    ("token_version", "INTEGER NOT NULL DEFAULT 0"), ("starter_v", "INTEGER NOT NULL DEFAULT 0"),
 ]
 NEW_FOOD_COLS = [  # community foods (release 2)
     ("source", "TEXT NOT NULL DEFAULT 'builtin'"),  # builtin | custom (private) | community (shared)
@@ -151,9 +152,16 @@ def init_db():
         if not dbm.USE_PG:  # migration for SQLite databases created before video support
             if "video_id" not in [r[1] for r in db.execute("PRAGMA table_info(exercises)")]:
                 db.execute("ALTER TABLE exercises ADD COLUMN video_id TEXT")
-        if db.execute("SELECT COUNT(*) FROM exercises WHERE user_id IS NULL AND video_id IS NULL").fetchone()[0]:
-            for name, vid in seed_data.VIDEOS.items():
-                db.execute("UPDATE exercises SET video_id=? WHERE exercise_name=? AND user_id IS NULL", (vid, name))
+        for ename, grp, equip in seed_data.EXERCISES:  # built-in exercises added in later releases
+            if not db.execute("SELECT 1 FROM exercises WHERE exercise_name=? AND user_id IS NULL", (ename,)).fetchone():
+                db.execute("INSERT INTO exercises (exercise_name, muscle_group, equipment) VALUES (?,?,?)", (ename, grp, equip))
+        for r in db.execute("SELECT exercise_name FROM exercises WHERE user_id IS NULL AND video_id IS NULL").fetchall():
+            vid = seed_data.VIDEOS.get(r["exercise_name"])  # exercises with no mapped video fall back to a YouTube search in the app
+            if vid:
+                db.execute("UPDATE exercises SET video_id=? WHERE exercise_name=? AND user_id IS NULL", (vid, r["exercise_name"]))
+        # everyone gets the default routines once (existing routines are never touched or removed)
+        for u in db.execute("SELECT user_id FROM users WHERE starter_v=0").fetchall():
+            add_starter_routines(db, u["user_id"])
         if db.execute("SELECT COUNT(*) FROM food_items WHERE source='builtin'").fetchone()[0] == 0:
             db.executemany(
                 "INSERT INTO food_items (food_name, cuisine, serving_description, calories, protein, carbohydrates, fats)"
@@ -263,31 +271,95 @@ def register():
     db = get_db()
     if db.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
         return err("An account with that email already exists.", 409)
-    cur = db.execute(
-        "INSERT INTO users (name,email,password_hash,calorie_target) VALUES (?,?,?,?)",
-        (name, email, generate_password_hash(pw), target),
-    )
-    uid = cur.lastrowid
-    # Starter routines so the routine builder is not empty
-    starters = {
-        "Push": ["Barbell Bench Press", "Overhead Press", "Incline Dumbbell Press", "Lateral Raise", "Triceps Pushdown"],
-        "Pull": ["Deadlift", "Pull-Up", "Barbell Row", "Face Pull", "Barbell Curl"],
-        "Legs": ["Barbell Back Squat", "Romanian Deadlift", "Leg Press", "Lying Leg Curl", "Standing Calf Raise"],
-    }
-    for rname, exs in starters.items():
+    uid, code = create_user(db, name, email, generate_password_hash(pw), target)
+    user = db.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
+    return jsonify(token=make_token(uid, user["token_version"]), user=public_user(user), recovery_code=code), 201
+
+
+def add_starter_routines(db, uid):
+    """Give a user the default routines (skips any whose name they already have) and mark them as done."""
+    have = {r["routine_name"].lower() for r in db.execute("SELECT routine_name FROM routines WHERE user_id=?", (uid,)).fetchall()}
+    for rname, exs in seed_data.STARTERS:
+        if rname.lower() in have:
+            continue
         rid = db.execute("INSERT INTO routines (user_id, routine_name) VALUES (?,?)", (uid, rname)).lastrowid
-        for pos, ename in enumerate(exs):
+        pos = 0
+        for ename, sets, reps in exs:
             ex = db.execute("SELECT exercise_id FROM exercises WHERE exercise_name=? AND user_id IS NULL", (ename,)).fetchone()
             if ex:
                 db.execute(
                     "INSERT INTO routine_exercises (routine_id, exercise_id, position, target_sets, target_reps) VALUES (?,?,?,?,?)",
-                    (rid, ex["exercise_id"], pos, 3, 8 if pos == 0 else 10),
+                    (rid, ex["exercise_id"], pos, sets, reps),
                 )
+                pos += 1
+    db.execute("UPDATE users SET starter_v=1 WHERE user_id=?", (uid,))
+
+
+def create_user(db, name, email, pw_hash, target=2200):
+    """Insert a user with the starter routines and a recovery code. Returns (user_id, recovery_code)."""
+    cur = db.execute(
+        "INSERT INTO users (name,email,password_hash,calorie_target) VALUES (?,?,?,?)",
+        (name, email, pw_hash, target),
+    )
+    uid = cur.lastrowid
+    add_starter_routines(db, uid)
     code = new_recovery_code()
     db.execute("UPDATE users SET recovery_hash=? WHERE user_id=?", (generate_password_hash(norm_code(code)), uid))
     db.commit()
-    user = db.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
-    return jsonify(token=make_token(uid, user["token_version"]), user=public_user(user), recovery_code=code), 201
+    return uid, code
+
+
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+
+
+def verify_google_credential(credential):
+    """Ask Google to validate the ID token, then check it was issued for OUR client id. Returns the claims or None."""
+    import json as _json
+    import urllib.parse
+    import urllib.request
+    if not GOOGLE_CLIENT_ID or not credential or len(credential) > 4096:
+        return None
+    try:
+        url = "https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode({"id_token": credential})
+        with urllib.request.urlopen(url, timeout=8) as r:
+            c = _json.loads(r.read().decode())
+    except Exception:
+        return None
+    if c.get("aud") != GOOGLE_CLIENT_ID or c.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        return None
+    if str(c.get("email_verified")).lower() != "true" or not c.get("email"):
+        return None
+    try:
+        if int(c.get("exp", 0)) < time.time():
+            return None
+    except (TypeError, ValueError):
+        return None
+    return c
+
+
+@app.get("/api/config")
+def public_config():
+    return jsonify(google_client_id=GOOGLE_CLIENT_ID or None)
+
+
+@app.post("/api/auth/google")
+def google_login():
+    d = request.get_json(silent=True) or {}
+    if not GOOGLE_CLIENT_ID:
+        return err("Google sign-in isn't set up on this server yet.", 503)
+    claims = verify_google_credential(d.get("credential"))
+    if not claims:
+        return err("Google sign-in failed. Please try again.", 401)
+    email = claims["email"].strip().lower()
+    db = get_db()
+    user = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+    code = None
+    if not user:
+        name = (claims.get("name") or email.split("@")[0]).strip()[:80] or "Athlete"
+        # Google-only accounts get an unusable random password; they can set one later via the recovery code flow.
+        uid, code = create_user(db, name, email, generate_password_hash(secrets.token_urlsafe(32)), 2200)
+        user = db.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
+    return jsonify(token=make_token(user["user_id"], user["token_version"]), user=public_user(user), recovery_code=code), (201 if code else 200)
 
 
 @app.post("/api/auth/login")

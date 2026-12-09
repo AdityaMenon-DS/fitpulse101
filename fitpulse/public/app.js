@@ -17,7 +17,7 @@ const ytSearchUrl = name => 'https://www.youtube.com/results?search_query=' + en
 const ytWatchUrl = id => 'https://www.youtube.com/watch?v=' + id;
 const ytEmbedUrl = id => 'https://www.youtube-nocookie.com/embed/' + id + '?rel=0';
 let toastTimer;
-function toast(msg) { state.toast = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => (state.toast = ''), 2600); }
+function toast(msg) { if (/workout saved|goal reached|new pr/i.test(msg) && window.fpConfetti) window.fpConfetti(); state.toast = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => (state.toast = ''), 2600); }
 
 async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch('/api' + path, {
@@ -163,12 +163,43 @@ const AuthView = {
         if (r.recovery_code) pending.value = r; else enter(r);
       } catch (e) { error.value = e.message; } finally { busy.value = false; }
     }
+    /* Google sign-in: the server tells us whether a Google client id is configured */
+    const gid = ref(''), gbtn = ref(null);
+    function loadGsi() {
+      return new Promise((ok, no) => {
+        if (window.google && window.google.accounts) return ok();
+        const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+        s.onload = ok; s.onerror = no; document.head.appendChild(s);
+      });
+    }
+    async function onGoogle(resp) {
+      busy.value = true; error.value = '';
+      try {
+        const r = await api('/auth/google', { method: 'POST', body: { credential: resp.credential } });
+        if (r.recovery_code) pending.value = r; else enter(r);
+      } catch (e) { error.value = e.message; } finally { busy.value = false; }
+    }
+    function drawGoogle() {
+      if (!gid.value || !gbtn.value || !(window.google && window.google.accounts)) return;
+      google.accounts.id.initialize({ client_id: gid.value, callback: onGoogle });
+      google.accounts.id.renderButton(gbtn.value, { theme: 'filled_black', size: 'large', shape: 'pill', text: 'continue_with', width: 300 });
+    }
+    onMounted(async () => {
+      try { const c = await api('/config'); if (c.google_client_id) { await loadGsi(); gid.value = c.google_client_id; } } catch (_) { /* Google sign-in is optional */ }
+    });
+    watch([gid, gbtn], () => nextTick(drawGoogle));
     async function copyCode() { try { await navigator.clipboard.writeText(pending.value.recovery_code); copied.value = true; } catch (_) { /* user can copy by hand */ } }
-    return { mode, f, busy, error, submit, pending, saved, copied, copyCode, enter };
+    return { mode, f, busy, error, submit, pending, saved, copied, copyCode, enter, gid, gbtn };
   },
   template: `
-  <div class="authwrap"><div class="authcard stack">
-    <div><div class="hero">Fit<b>Pulse</b></div><p class="muted" style="margin:0">Your training. Your nutrition. Your progress.</p></div>
+  <div class="authwrap"><div class="authgrid">
+   <div class="authhero">
+    <div class="hero">Fit<b>Pulse</b></div>
+    <p class="lead">Lift. Eat. Sleep. <em>Watch yourself get better</em>, one day at a time.</p>
+    <div class="pills"><span>🏋️ Workouts &amp; PRs</span><span>🥗 5-meal tracker</span><span>💧 Water &amp; creatine</span><span>😴 Sleep</span><span>⚖️ Body weight</span></div>
+    <div class="marquee" aria-hidden="true"><div><span>SQUAT</span><span>BENCH</span><span>DEADLIFT</span><span>PROTEIN</span><span>SLEEP</span><span>REPEAT</span><span>SQUAT</span><span>BENCH</span><span>DEADLIFT</span><span>PROTEIN</span><span>SLEEP</span><span>REPEAT</span></div></div>
+   </div>
+   <div class="authcard stack">
     <div v-if="pending" class="card stack"><h2 style="margin:0">Save your recovery code</h2>
       <p class="muted" style="margin:0">If you forget your password, this code is the only way to get back into your account. Write it down or save it somewhere safe. It's shown only once.</p>
       <div class="stat" style="letter-spacing:.08em;text-align:center;user-select:all" aria-label="Recovery code">{{ pending.recovery_code }}</div>
@@ -186,10 +217,12 @@ const AuthView = {
       <div v-if="mode==='register'"><label for="a-cal">Daily calorie target (kcal)</label><input id="a-cal" type="number" min="800" max="6000" v-model.number="f.calorie_target"><div class="small muted" style="margin-top:4px">You can change this any time in Settings. It's a personal target, not medical advice.</div></div>
       <div v-if="error" class="notice err" role="alert">{{ error }}</div>
       <button class="btn" :disabled="busy">{{ busy ? 'Please wait…' : (mode==='login' ? 'Log in' : mode==='forgot' ? 'Reset password' : 'Create account') }}</button>
+      <template v-if="gid && mode!=='forgot'"><div class="divider">or</div><div class="gwrap"><div ref="gbtn"></div></div></template>
       <div v-if="mode==='login'" class="small"><a href="#" @click.prevent="mode='forgot'; error=''">Forgot your password?</a></div>
       <div v-if="mode==='forgot'" class="small"><a href="#" @click.prevent="mode='login'; error=''">Back to log in</a></div>
       <p class="small muted" style="margin:0">We only store what the features need: your account, workouts, meals and sleep logs. You can export or delete everything in Settings.</p>
     </form>
+   </div>
   </div></div>`,
 };
 
@@ -203,7 +236,7 @@ const DashboardView = {
     const t = ref(null);  // today's checklist
     async function loadToday() { try { t.value = await api('/today'); } catch (_) { /* checklist is optional */ } }
     onMounted(loadToday);
-    async function quickWater(ml) { await api('/water', { method: 'POST', body: { amount_ml: ml } }); await loadToday(); }
+    async function quickWater(ml) { const was = t.value && t.value.water.total_ml >= t.value.water.target_ml; await api('/water', { method: 'POST', body: { amount_ml: ml } }); await loadToday(); if (!was && t.value && t.value.water.total_ml >= t.value.water.target_ml) toast('Water goal reached 💧'); }
     async function toggleCreatine() { await api('/creatine', { method: 'POST', body: { taken: !t.value.creatine.taken } }); await loadToday(); }
     const bodyWeight = computed(() => t.value && t.value.weight.profile_kg ? (state.user.weight_unit === 'lb' ? t.value.weight.profile_kg / KG_PER_LB : t.value.weight.profile_kg) : null);
     const calPct = computed(() => d.value ? Math.min(100, (d.value.nutrition.totals.calories / d.value.nutrition.target) * 100) : 0);

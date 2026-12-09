@@ -38,7 +38,9 @@ class FitPulseAPI(unittest.TestCase):
         for cuisine in ("Indian", "American", "European/Western", "Arabic/Middle Eastern"):
             self.assertGreater(len(self.get(f"/api/foods?cuisine={cuisine}").json["items"]), 10, cuisine)
         self.assertTrue(self.get("/api/foods?q=biryani").json["items"])
-        self.assertEqual(len(self.get("/api/routines").json), 3)  # starter Push/Pull/Legs
+        rs = self.get("/api/routines").json
+        self.assertEqual(sorted(r["routine_name"] for r in rs), ["Biceps & Triceps", "Chest & Back", "Shoulders & Squats"])  # default routines
+        self.assertEqual([len(r["exercises"]) for r in sorted(rs, key=lambda r: r["routine_name"])], [5, 7, 4])
 
     def test_03_workout_volume_and_prs(self):
         bench = self.get("/api/exercises?q=Barbell Bench").json["items"][0]["exercise_id"]
@@ -122,7 +124,7 @@ class FitPulseAPI(unittest.TestCase):
             self.assertTrue(prod["url"].startswith("https://www.gymshark.com/"), prod["name"])
             self.assertTrue(prod["browse_url"].startswith("https://www.gymshark.com/collections/"), prod["name"])
         builtin = [e for e in items if not e["user_id"]]
-        self.assertEqual([e["exercise_name"] for e in builtin if not e["video_id"]], [])  # every built-in has a video
+        self.assertEqual([e["exercise_name"] for e in builtin if not e["video_id"]], ["Incline Dumbbell Curl"])  # every built-in has a video except this newer one (the app offers a YouTube search for it)
         for prod in p["products"]:
             self.assertIn("/products/", prod["url"], prod["name"])  # every item links to a specific product page
         self.assertIn("/products/", next(x for x in p["products"] if "T-Shirt" in x["name"])["url"])
