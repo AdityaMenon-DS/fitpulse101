@@ -1,6 +1,6 @@
 /* FitPulse service worker: app shell cached for fast, installable launches.
    User data (/api) is NEVER cached; logging needs a connection. */
-const VERSION = 'fitpulse-v1';
+const VERSION = 'fitpulse-v2';
 const SHELL = ['/', '/style.css', '/app.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -22,7 +22,12 @@ self.addEventListener('fetch', (e) => {
       .catch(() => caches.match('/')));
     return;
   }
-  // static files, Vue CDN, fonts: stale-while-revalidate
+  if (url.origin === location.origin) {  // our own files: newest first, cached copy only when offline
+    e.respondWith(fetch(req).then((r) => { if (r.ok) { const copy = r.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); } return r; })
+      .catch(() => caches.match(req)));
+    return;
+  }
+  // Vue CDN, fonts: stale-while-revalidate
   e.respondWith(caches.open(VERSION).then((cache) => cache.match(req).then((hit) => {
     const net = fetch(req).then((r) => { if (r && (r.ok || r.type === 'opaque')) cache.put(req, r.clone()); return r; }).catch(() => hit);
     return hit || net;

@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS food_logs (
     user_id        INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     food_id        INTEGER NOT NULL REFERENCES food_items(food_id) ON DELETE CASCADE,
     log_date       TEXT NOT NULL,
-    meal_type      TEXT NOT NULL CHECK (meal_type IN ('breakfast','lunch','dinner','snacks')),
+    meal_type      TEXT NOT NULL CHECK (meal_type IN ('breakfast','mid_morning','lunch','snacks','dinner')),
     servings       REAL NOT NULL DEFAULT 1 CHECK (servings > 0)
 );
 

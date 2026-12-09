@@ -58,7 +58,10 @@ class FitPulseAPI(unittest.TestCase):
         self.assertEqual(len(prog["series"]), 2)
         dash = self.get("/api/dashboard").json
         self.assertGreaterEqual(dash["workouts"]["this_week"], 1)
-        self.assertTrue(any("volume" in i for i in dash["insights"]))
+        bench_row = [x for x in dash["strength"]["big3"]["lifts"] if x["lift"] == "Bench"][0]
+        self.assertEqual(bench_row["est_1rm"], 96.0)          # 80 x 6 -> 80 * (1 + 6/30)
+        self.assertEqual(bench_row["heaviest"]["weight"], 80)
+        self.assertIsNone(dash["strength"]["big3"]["total"])   # squat and deadlift not logged yet
         self.assertEqual(self.post("/api/sessions", {"sets": []}).status_code, 400)
 
     def test_04_food_log_and_custom(self):

@@ -15,6 +15,16 @@ Log your lifts, track what you eat across four cuisines, record your sleep, and 
 - Reusable routines (Push / Pull / Legs starters included), full session history you can edit or delete
 - Progress tracking: volume, personal records, estimated 1RM, weekly streak
 
+**Release 2 additions**
+- Water tracker with a goal by training goal and weight (about 2 L maintaining, up to ~4 L bulking)
+- Optional creatine checklist (3 g on top of the ~2 g the body and food provide)
+- Body weight log with a trend line and pace feedback for cut / maintain / bulk
+- 5 meals a day: breakfast, mid-morning, lunch, snacks, dinner
+- Community foods: share a food so everyone can find it, shown with the author's name and searchable by it (limits: 5 shares a day, no duplicates, reportable)
+- Workout splits (Push/Pull/Legs, Upper/Lower, Bro split, or your own muscles and equipment), all optional; searchable exercise picker with custom exercises; workout history search
+- Powerlifting big 3 estimated 1RM (squat, bench, deadlift) and total; session volume removed
+- Password recovery with a recovery code, change password, and a daily checklist on the dashboard
+
 **Nutrition**
 - Goal calculator (Settings): choose cut, maintain or bulk, enter sex, age, height, weight and training level, and get daily calories, protein, carbs and fats (Mifflin-St Jeor BMR x activity; cut -20%, bulk +10%; protein 1.8-2.2 g/kg). Or type your own targets. Progress bars on Nutrition and Dashboard
 - Meal diary (breakfast, lunch, dinner, snacks)
@@ -85,6 +95,7 @@ db.py           SQLite locally / Postgres on Vercel (same SQL, translated)
 schema.sql      Database schema
 seed_data.py    Exercises, demo video IDs, 143-food catalogue, partner concept items
 test_api.py     API tests
+schema_v2.sql   Release 2 tables (additive)
 api/index.py    Vercel serverless entry point
 vercel.json     Vercel routing
 public/

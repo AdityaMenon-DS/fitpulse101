@@ -133,6 +133,12 @@ textarea { resize: vertical; min-height: 64px; }
   .tabbar button.on { color: var(--accent); }
   .hero { font-size: 2.6rem; }
 }
+/* release 2 */
+.todo { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.todo.done { border-color: var(--ok); }
+.chip .iconbtn { color: var(--muted); }
+@media (max-width: 760px) { .tabbar button { font-size: .58rem; } .tabbar button span { font-size: 1.15rem; } }
+
 /* phone / installed-app polish */
 @media (max-width: 760px) {
   body { font-size: 16px; }

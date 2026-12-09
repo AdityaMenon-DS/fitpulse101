@@ -6,7 +6,7 @@ Env:  FITPULSE_DB (local SQLite path), FITPULSE_SECRET (token signing key),
 """
 import os
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 
 from flask import Flask, g, jsonify, request, send_from_directory
@@ -42,7 +42,7 @@ def _load_secret():
 
 app.config["SECRET_KEY"] = _load_secret()
 TOKEN_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
-MEALS = ("breakfast", "lunch", "dinner", "snacks")
+MEALS = ("breakfast", "mid_morning", "lunch", "snacks", "dinner")
 
 
 # --------------------------------------------------------------------------- db
@@ -64,7 +64,48 @@ NEW_USER_COLS = [  # columns added after the first release; added to existing da
     ("weight_kg", "REAL"), ("activity", "TEXT"),
     ("diet_goal", "TEXT CHECK (diet_goal IN ('cut','maintain','bulk'))"),
     ("protein_target", "INTEGER"), ("carb_target", "INTEGER"), ("fat_target", "INTEGER"),
+    # release 2
+    ("creatine_opt", "INTEGER NOT NULL DEFAULT 0"), ("creatine_dose_g", "REAL"), ("water_target_ml", "INTEGER"),
+    ("recovery_hash", "TEXT"), ("reset_fail", "INTEGER NOT NULL DEFAULT 0"), ("reset_locked_until", "TEXT"),
+    ("token_version", "INTEGER NOT NULL DEFAULT 0"),
 ]
+NEW_FOOD_COLS = [  # community foods (release 2)
+    ("source", "TEXT NOT NULL DEFAULT 'builtin'"),  # builtin | custom (private) | community (shared)
+    ("is_hidden", "INTEGER NOT NULL DEFAULT 0"), ("author_name", "TEXT"), ("created_at", "TEXT"),
+]
+MEAL_CHECK = "CHECK (meal_type IN ('breakfast','mid_morning','lunch','snacks','dinner'))"
+
+
+def _migrate_meals(db):
+    """Allow the 5-meal day. Existing rows are copied as-is; nothing is deleted."""
+    if dbm.USE_PG:
+        for r in db.execute("SELECT conname, pg_get_constraintdef(oid) AS d FROM pg_constraint"
+                            " WHERE conrelid = 'public.food_logs'::regclass AND contype = 'c'").fetchall():
+            if "meal_type" in r["d"] and "mid_morning" not in r["d"]:
+                db.execute(f'ALTER TABLE food_logs DROP CONSTRAINT "{r["conname"]}"')
+                db.execute(f"ALTER TABLE food_logs ADD CONSTRAINT food_logs_meal_type_check {MEAL_CHECK}")
+        return
+    row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='food_logs'").fetchone()
+    if row and "mid_morning" not in row[0]:
+        db.executescript(f"""
+            PRAGMA foreign_keys = OFF;
+            BEGIN;
+            CREATE TABLE food_logs_new (
+                log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                food_id INTEGER NOT NULL REFERENCES food_items(food_id) ON DELETE CASCADE,
+                log_date TEXT NOT NULL,
+                meal_type TEXT NOT NULL {MEAL_CHECK},
+                servings REAL NOT NULL DEFAULT 1 CHECK (servings > 0)
+            );
+            INSERT INTO food_logs_new (log_id, user_id, food_id, log_date, meal_type, servings)
+                SELECT log_id, user_id, food_id, log_date, meal_type, servings FROM food_logs;
+            DROP TABLE food_logs;
+            ALTER TABLE food_logs_new RENAME TO food_logs;
+            CREATE INDEX IF NOT EXISTS idx_foodlogs_user_date ON food_logs(user_id, log_date);
+            COMMIT;
+            PRAGMA foreign_keys = ON;
+        """)
 
 
 def init_db():
@@ -80,14 +121,28 @@ def init_db():
                 db.executescript(dbm.pg_schema(schema))
         else:
             db.executescript(schema)
+        def columns(table):
+            if dbm.USE_PG:
+                return {r["column_name"] for r in db.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=?", (table,))}
+            return {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+
+        # additive migrations: only ever add columns/tables, never remove or rewrite user data
+        for table, cols in (("users", NEW_USER_COLS), ("food_items", NEW_FOOD_COLS)):
+            have = columns(table)
+            for col, ddl in cols:
+                if col not in have:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {dbm.pg_schema(ddl) if dbm.USE_PG else ddl}")
+                    if table == "food_items" and col == "source":  # foods users made before sharing existed stay private
+                        db.execute("UPDATE food_items SET source='custom' WHERE user_id IS NOT NULL")
+        with open(os.path.join(BASE_DIR, "schema_v2.sql")) as f:
+            v2 = f.read()
         if dbm.USE_PG:
-            have = {r["column_name"] for r in db.execute(
-                "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='users'")}
+            if db.execute("SELECT to_regclass('public.weight_logs') AS t").fetchone()["t"] is None:
+                db.executescript(dbm.pg_schema(v2))
         else:
-            have = {r[1] for r in db.execute("PRAGMA table_info(users)")}
-        for col, ddl in NEW_USER_COLS:
-            if col not in have:
-                db.execute(f"ALTER TABLE users ADD COLUMN {col} {dbm.pg_schema(ddl) if dbm.USE_PG else ddl}")
+            db.executescript(v2)
+        _migrate_meals(db)
         if db.execute("SELECT COUNT(*) FROM exercises WHERE user_id IS NULL").fetchone()[0] == 0:
             db.executemany(
                 "INSERT INTO exercises (exercise_name, muscle_group, equipment) VALUES (?,?,?)",
@@ -99,7 +154,7 @@ def init_db():
         if db.execute("SELECT COUNT(*) FROM exercises WHERE user_id IS NULL AND video_id IS NULL").fetchone()[0]:
             for name, vid in seed_data.VIDEOS.items():
                 db.execute("UPDATE exercises SET video_id=? WHERE exercise_name=? AND user_id IS NULL", (vid, name))
-        if db.execute("SELECT COUNT(*) FROM food_items WHERE user_id IS NULL").fetchone()[0] == 0:
+        if db.execute("SELECT COUNT(*) FROM food_items WHERE source='builtin'").fetchone()[0] == 0:
             db.executemany(
                 "INSERT INTO food_items (food_name, cuisine, serving_description, calories, protein, carbohydrates, fats)"
                 " VALUES (?,?,?,?,?,?,?)",
@@ -120,8 +175,8 @@ def _serializer():
     return URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="fitpulse-auth")
 
 
-def make_token(user_id):
-    return _serializer().dumps({"uid": user_id})
+def make_token(user_id, version=0):
+    return _serializer().dumps({"uid": user_id, "tv": version})  # tv: bumped on password change/reset to sign out old tokens
 
 
 def login_required(fn):
@@ -137,6 +192,8 @@ def login_required(fn):
         user = get_db().execute("SELECT * FROM users WHERE user_id=?", (data["uid"],)).fetchone()
         if not user:
             return jsonify(error="Account not found"), 401
+        if data.get("tv", 0) != (user["token_version"] or 0):
+            return jsonify(error="Session expired, please log in again"), 401
         g.user = user
         return fn(*a, **kw)
 
@@ -155,6 +212,8 @@ def public_user(u):
         "sex": u["sex"], "age": u["age"], "height_cm": u["height_cm"], "weight_kg": u["weight_kg"],
         "activity": u["activity"], "diet_goal": u["diet_goal"],
         "protein_target": u["protein_target"], "carb_target": u["carb_target"], "fat_target": u["fat_target"],
+        "creatine_opt": bool(u["creatine_opt"]), "creatine_dose_g": u["creatine_dose_g"],
+        "water_target_ml": u["water_target_ml"], "has_recovery_code": bool(u["recovery_hash"]),
     }
 
 
@@ -181,6 +240,15 @@ def num(v, lo=None, hi=None):
     if hi is not None and x > hi:
         return None
     return x
+
+
+def new_recovery_code():
+    h = secrets.token_hex(6).upper()
+    return f"{h[:4]}-{h[4:8]}-{h[8:]}"
+
+
+def norm_code(code):
+    return "".join(ch for ch in str(code or "").upper() if ch.isalnum())
 
 
 @app.post("/api/auth/register")
@@ -215,9 +283,11 @@ def register():
                     "INSERT INTO routine_exercises (routine_id, exercise_id, position, target_sets, target_reps) VALUES (?,?,?,?,?)",
                     (rid, ex["exercise_id"], pos, 3, 8 if pos == 0 else 10),
                 )
+    code = new_recovery_code()
+    db.execute("UPDATE users SET recovery_hash=? WHERE user_id=?", (generate_password_hash(norm_code(code)), uid))
     db.commit()
     user = db.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
-    return jsonify(token=make_token(uid), user=public_user(user)), 201
+    return jsonify(token=make_token(uid, user["token_version"]), user=public_user(user), recovery_code=code), 201
 
 
 @app.post("/api/auth/login")
@@ -227,7 +297,7 @@ def login():
     user = get_db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
     if not user or not check_password_hash(user["password_hash"], d.get("password") or ""):
         return err("Incorrect email or password.", 401)
-    return jsonify(token=make_token(user["user_id"]), user=public_user(user))
+    return jsonify(token=make_token(user["user_id"], user["token_version"]), user=public_user(user))
 
 
 @app.get("/api/me")
@@ -264,6 +334,12 @@ def update_me():
         p_t, c_t, f_t = opt("protein_target", 10, 500, True), opt("carb_target", 0, 1000, True), opt("fat_target", 10, 400, True)
     except ValueError as e:
         return err(str(e))
+    try:
+        dose = opt("creatine_dose_g", 1, 10)
+        water_t = opt("water_target_ml", 500, 8000, True)
+    except ValueError as e:
+        return err(str(e))
+    creatine_opt = 1 if d.get("creatine_opt", bool(u["creatine_opt"])) in (True, 1, "1", "true") else 0
     sex = d.get("sex", u["sex"]) or None
     activity = d.get("activity", u["activity"]) or None
     diet_goal = d.get("diet_goal", u["diet_goal"]) or None
@@ -273,10 +349,10 @@ def update_me():
     db = get_db()
     db.execute(
         "UPDATE users SET name=?, calorie_target=?, sleep_target_h=?, weekly_goal=?, weight_unit=?,"
-        " sex=?, age=?, height_cm=?, weight_kg=?, activity=?, diet_goal=?, protein_target=?, carb_target=?, fat_target=?"
-        " WHERE user_id=?",
+        " sex=?, age=?, height_cm=?, weight_kg=?, activity=?, diet_goal=?, protein_target=?, carb_target=?, fat_target=?,"
+        " creatine_opt=?, creatine_dose_g=?, water_target_ml=? WHERE user_id=?",
         (name, int(target), sleep_t, int(goal), unit, sex, age, height, weight, activity, diet_goal, p_t, c_t, f_t,
-         u["user_id"]),
+         creatine_opt, dose, water_t, u["user_id"]),
     )
     db.commit()
     return jsonify(public_user(db.execute("SELECT * FROM users WHERE user_id=?", (u["user_id"],)).fetchone()))
@@ -296,6 +372,8 @@ DIET_GOALS = {  # (calorie change vs maintenance, protein g per kg)
     "bulk": (0.10, 1.8),
 }
 KCAL_FLOOR = {"male": 1500, "female": 1200, "other": 1350}
+WATER_ML_PER_KG = {"cut": 40, "maintain": 30, "bulk": 50}   # rough planning figures; capped to 2.0-4.5 L
+CREATINE_DEFAULT_G = 3  # creatine monohydrate: 3-5 g/day is the usual range; ~2 g/day comes from the body and diet
 
 
 def calc_targets(sex, age, height_cm, weight_kg, activity, goal):
@@ -335,11 +413,12 @@ def calc_targets(sex, age, height_cm, weight_kg, activity, goal):
         notes.append("Carbs are what's left after protein and fat, so they're low here. A smaller deficit or more activity gives more room.")
     if basis < weight_kg:
         notes.append("Protein and fat are based on a reference weight (BMI 30), not your full body weight.")
+    water = int(min(4500, max(2000, round(weight_kg * WATER_ML_PER_KG[goal] / 250) * 250)))
     weekly = round((kcal - tdee) * 7 / 7700, 2)  # rule of thumb: ~7700 kcal per kg of body weight
     return {
         "bmr": round(bmr), "tdee": round(tdee), "calories": int(kcal), "protein": int(protein), "carbs": int(carbs),
         "fat": int(fat), "protein_per_kg": protein_per_kg, "est_weekly_change_kg": weekly, "bmi": round(bmi, 1),
-        "goal": goal, "notes": notes,
+        "goal": goal, "notes": notes, "water_ml": water, "creatine_g": CREATINE_DEFAULT_G,
         "method": "Mifflin-St Jeor BMR x activity level, then -20% (cut) / 0% (maintain) / +10% (bulk).",
     }
 
@@ -367,6 +446,9 @@ def export_data():
     out["routines"] = rows(db.execute("SELECT * FROM routines WHERE user_id=?", (uid,)))
     out["food_logs"] = rows(db.execute("SELECT * FROM food_logs WHERE user_id=?", (uid,)))
     out["custom_foods"] = rows(db.execute("SELECT * FROM food_items WHERE user_id=?", (uid,)))
+    out["weight_logs"] = rows(db.execute("SELECT * FROM weight_logs WHERE user_id=?", (uid,)))
+    out["water_logs"] = rows(db.execute("SELECT * FROM water_logs WHERE user_id=?", (uid,)))
+    out["creatine_logs"] = rows(db.execute("SELECT * FROM creatine_logs WHERE user_id=?", (uid,)))
     out["custom_exercises"] = rows(db.execute("SELECT * FROM exercises WHERE user_id=?", (uid,)))
     out["sleep_logs"] = rows(db.execute("SELECT * FROM sleep_logs WHERE user_id=?", (uid,)))
     return jsonify(out)
@@ -376,8 +458,11 @@ def export_data():
 @login_required
 def delete_me():
     """Data control: permanently delete the account and all its data."""
-    db = get_db()
-    db.execute("DELETE FROM users WHERE user_id=?", (g.user["user_id"],))
+    db, uid = get_db(), g.user["user_id"]
+    # shared foods that other people have logged stay available (without your name); everything else of yours is deleted
+    db.execute("UPDATE food_items SET user_id=NULL, author_name='Former member' WHERE user_id=? AND source='community'"
+               " AND EXISTS (SELECT 1 FROM food_logs fl WHERE fl.food_id=food_items.food_id AND fl.user_id<>?)", (uid, uid))
+    db.execute("DELETE FROM users WHERE user_id=?", (uid,))
     db.commit()
     return jsonify(ok=True)
 
@@ -542,8 +627,13 @@ def _validate_sets(db, sets):
 def list_sessions():
     db = get_db()
     limit = int(num(request.args.get("limit", 50), 1, 500) or 50)
-    ss = db.execute("SELECT * FROM workout_sessions WHERE user_id=? ORDER BY session_date DESC, session_id DESC LIMIT ?",
-                    (g.user["user_id"], limit)).fetchall()
+    q = (request.args.get("q") or "").strip()
+    sql, args = "SELECT * FROM workout_sessions s WHERE s.user_id=?", [g.user["user_id"]]
+    if q:  # search by workout name, notes or an exercise done in the session
+        sql += (" AND (s.routine_name LIKE ? OR s.notes LIKE ? OR EXISTS (SELECT 1 FROM workout_sets ws JOIN exercises e"
+                " ON e.exercise_id=ws.exercise_id WHERE ws.session_id=s.session_id AND e.exercise_name LIKE ?))")
+        args += [f"%{q}%"] * 3
+    ss = db.execute(sql + " ORDER BY s.session_date DESC, s.session_id DESC LIMIT ?", (*args, limit)).fetchall()
     return jsonify([_session_dict(db, s, with_sets=request.args.get("sets") == "1") for s in ss])
 
 
@@ -687,25 +777,83 @@ def trained_exercises():
 
 
 # --------------------------------------------------------------------------- foods & food logs
+# community foods: anyone can share a food (shown with their name); spam limits keep the shared list clean
+SHARE_PER_DAY, SHARE_TOTAL, REPORTS_TO_HIDE = 5, 100, 3
+VISIBLE = "(f.source='builtin' OR (f.source='community' AND f.is_hidden=0) OR f.user_id=?)"
+
+
+def _food_fields(d, sharing):
+    name = " ".join((d.get("food_name") or "").split())
+    serving = " ".join((d.get("serving_description") or "").split())
+    cal = num(d.get("calories"), 0, 3000)
+    if not name or not serving or cal is None:
+        return None, "Name, serving size and calories (0-3000) are required."
+    if not (2 <= len(name) <= 60 and len(serving) <= 60):
+        return None, "Keep the name between 2 and 60 characters and the serving under 60."
+    low = (name + " " + serving).lower()
+    if any(x in low for x in ("http", "www.", ".com", "@")):
+        return None, "Food names can't contain links or email addresses."
+    vals = []
+    for k, cap in (("protein", 300), ("carbohydrates", 600), ("fats", 300)):
+        v = d.get(k)
+        vals.append(None if v in (None, "") else num(v, 0, cap))
+        if v not in (None, "") and vals[-1] is None:
+            return None, f"{k.capitalize()} must be a number between 0 and {cap}."
+    if sharing and None not in vals and 4 * vals[0] + 4 * vals[1] + 9 * vals[2] > 1.35 * cal + 30:
+        return None, "The protein, carbs and fats add up to more calories than you entered. Please check the numbers."
+    return {"name": name, "serving": serving, "cal": cal, "vals": vals,
+            "cuisine": " ".join((d.get("cuisine") or "Custom").split())[:30] or "Custom"}, None
+
+
+def _check_can_share(db, uid, f, exclude_id=None):
+    """Returns (error_message, status) or None. Enforces rate limits and duplicate detection."""
+    since = (_now() - timedelta(hours=24)).isoformat()
+    if db.execute("SELECT COUNT(*) FROM food_items WHERE user_id=? AND source='community' AND created_at>=?",
+                  (uid, since)).fetchone()[0] >= SHARE_PER_DAY:
+        return f"You can share up to {SHARE_PER_DAY} foods per day. Try again tomorrow.", 429
+    if db.execute("SELECT COUNT(*) FROM food_items WHERE user_id=? AND source='community'", (uid,)).fetchone()[0] >= SHARE_TOTAL:
+        return f"You've reached the limit of {SHARE_TOTAL} shared foods.", 429
+    dup = db.execute(
+        "SELECT f.food_id, COALESCE(u.name, f.author_name, 'Former member') AS author FROM food_items f"
+        " LEFT JOIN users u ON u.user_id=f.user_id"
+        " WHERE (f.source='builtin' OR (f.source='community' AND f.is_hidden=0)) AND LOWER(f.food_name)=? AND LOWER(f.serving_description)=?"
+        " AND f.food_id<>?", (f["name"].lower(), f["serving"].lower(), exclude_id or -1)).fetchone()
+    if dup:
+        return f"'{f['name']}' ({f['serving']}) already exists in the shared list (added by {dup['author']}). Search for it instead.", 409
+    return None
+
+
+def _food_row(db, fid, uid):
+    return dict(db.execute(
+        "SELECT f.*, CASE WHEN f.source='community' THEN COALESCE(u.name, f.author_name, 'Former member') END AS author,"
+        " CASE WHEN f.user_id=? THEN 1 ELSE 0 END AS mine FROM food_items f LEFT JOIN users u ON u.user_id=f.user_id"
+        " WHERE f.food_id=?", (uid, fid)).fetchone())
+
+
 @app.get("/api/foods")
 @login_required
 def search_foods():
     q = (request.args.get("q") or "").strip()
     cuisine = (request.args.get("cuisine") or "").strip()
-    sql = "SELECT * FROM food_items WHERE (user_id IS NULL OR user_id=?)"
-    args = [g.user["user_id"]]
-    if q:
-        sql += " AND food_name LIKE ?"
-        args.append(f"%{q}%")
-    if cuisine:
-        if cuisine == "Custom":
-            sql += " AND user_id IS NOT NULL"
-        else:
-            sql += " AND cuisine=?"
-            args.append(cuisine)
-    sql += " ORDER BY (user_id IS NULL), cuisine, food_name LIMIT 200"
+    uid = g.user["user_id"]
+    sql = ("SELECT f.*, CASE WHEN f.source='community' THEN COALESCE(u.name, f.author_name, 'Former member') END AS author,"
+           " CASE WHEN f.user_id=? THEN 1 ELSE 0 END AS mine FROM food_items f LEFT JOIN users u ON u.user_id=f.user_id"
+           " WHERE " + VISIBLE)
+    args = [uid, uid]
+    if q:  # matches the food name, or the name of the person who shared it
+        sql += " AND (f.food_name LIKE ? OR (f.source='community' AND COALESCE(u.name, f.author_name, '') LIKE ?))"
+        args += [f"%{q}%", f"%{q}%"]
+    if cuisine == "Community":
+        sql += " AND f.source='community'"
+    elif cuisine in ("My foods", "Custom"):
+        sql += " AND f.user_id=? AND f.source IN ('custom','community')"
+        args.append(uid)
+    elif cuisine:
+        sql += " AND f.cuisine=?"
+        args.append(cuisine)
+    sql += " ORDER BY CASE f.source WHEN 'builtin' THEN 0 WHEN 'community' THEN 1 ELSE 2 END, f.cuisine, f.food_name LIMIT 200"
     db = get_db()
-    cuisines = [r[0] for r in db.execute("SELECT DISTINCT cuisine FROM food_items WHERE user_id IS NULL ORDER BY 1")]
+    cuisines = [r[0] for r in db.execute("SELECT DISTINCT cuisine FROM food_items WHERE source='builtin' ORDER BY 1")]
     return jsonify(items=rows(db.execute(sql, args)), cuisines=cuisines)
 
 
@@ -713,28 +861,90 @@ def search_foods():
 @login_required
 def add_food():
     d = request.get_json(silent=True) or {}
-    name = (d.get("food_name") or "").strip()
-    serving = (d.get("serving_description") or "").strip()
-    cal = num(d.get("calories"), 0, 5000)
-    if not name or not serving or cal is None:
-        return err("Name, serving size and calories are required.")
-    vals = [num(d.get(k), 0, 1000) if d.get(k) not in (None, "") else None for k in ("protein", "carbohydrates", "fats")]
-    db = get_db()
+    share = d.get("share") in (True, 1, "1", "true")
+    f, msg = _food_fields(d, share)
+    if msg:
+        return err(msg)
+    db, uid = get_db(), g.user["user_id"]
+    if share:
+        problem = _check_can_share(db, uid, f)
+        if problem:
+            return err(*problem)
     cur = db.execute(
-        "INSERT INTO food_items (food_name, cuisine, serving_description, calories, protein, carbohydrates, fats, user_id)"
-        " VALUES (?,?,?,?,?,?,?,?)",
-        (name, (d.get("cuisine") or "Custom").strip() or "Custom", serving, cal, *vals, g.user["user_id"]))
+        "INSERT INTO food_items (food_name, cuisine, serving_description, calories, protein, carbohydrates, fats, user_id,"
+        " source, author_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (f["name"], f["cuisine"], f["serving"], f["cal"], *f["vals"], uid, "community" if share else "custom",
+         g.user["name"] if share else None, _now().isoformat()))
     db.commit()
-    return jsonify(dict(db.execute("SELECT * FROM food_items WHERE food_id=?", (cur.lastrowid,)).fetchone())), 201
+    return jsonify(_food_row(db, cur.lastrowid, uid)), 201
+
+
+@app.post("/api/foods/<int:fid>/share")
+@login_required
+def share_food(fid):
+    db, uid = get_db(), g.user["user_id"]
+    row = db.execute("SELECT * FROM food_items WHERE food_id=? AND user_id=? AND source='custom'", (fid, uid)).fetchone()
+    if not row:
+        return err("Only your own private foods can be shared.", 404)
+    f, msg = _food_fields({"food_name": row["food_name"], "serving_description": row["serving_description"], "calories": row["calories"],
+                           "protein": row["protein"], "carbohydrates": row["carbohydrates"], "fats": row["fats"],
+                           "cuisine": row["cuisine"]}, True)
+    if msg:
+        return err(msg)
+    problem = _check_can_share(db, uid, f, exclude_id=fid)
+    if problem:
+        return err(*problem)
+    db.execute("UPDATE food_items SET source='community', author_name=?, created_at=? WHERE food_id=?",
+               (g.user["name"], _now().isoformat(), fid))
+    db.commit()
+    return jsonify(_food_row(db, fid, uid))
+
+
+@app.post("/api/foods/<int:fid>/unshare")
+@login_required
+def unshare_food(fid):
+    db = get_db()
+    cur = db.execute("UPDATE food_items SET source='custom' WHERE food_id=? AND user_id=? AND source='community'", (fid, g.user["user_id"]))
+    db.commit()
+    return jsonify(ok=True) if cur.rowcount else err("Shared food not found.", 404)
+
+
+@app.post("/api/foods/<int:fid>/report")
+@login_required
+def report_food(fid):
+    db, uid = get_db(), g.user["user_id"]
+    row = db.execute("SELECT * FROM food_items WHERE food_id=? AND source='community'", (fid,)).fetchone()
+    if not row or row["user_id"] == uid:
+        return err("You can only report other people's shared foods.", 404)
+    reason = ((request.get_json(silent=True) or {}).get("reason") or "").strip()[:200]
+    try:
+        db.execute("INSERT INTO food_reports (food_id, user_id, reason) VALUES (?,?,?)", (fid, uid, reason))
+    except dbm.IntegrityError:
+        return err("You've already reported this food.", 409)
+    n = db.execute("SELECT COUNT(*) FROM food_reports WHERE food_id=?", (fid,)).fetchone()[0]
+    hidden = n >= REPORTS_TO_HIDE
+    if hidden:
+        db.execute("UPDATE food_items SET is_hidden=1 WHERE food_id=?", (fid,))
+    db.commit()
+    return jsonify(ok=True, hidden=hidden)
 
 
 @app.delete("/api/foods/<int:fid>")
 @login_required
 def delete_food(fid):
-    db = get_db()
-    cur = db.execute("DELETE FROM food_items WHERE food_id=? AND user_id=?", (fid, g.user["user_id"]))
+    db, uid = get_db(), g.user["user_id"]
+    row = db.execute("SELECT * FROM food_items WHERE food_id=? AND user_id=? AND source IN ('custom','community')", (fid, uid)).fetchone()
+    if not row:
+        return err("Custom food not found.", 404)
+    used_by_others = db.execute("SELECT 1 FROM food_logs WHERE food_id=? AND user_id<>?", (fid, uid)).fetchone()
+    if row["source"] == "community" and used_by_others:
+        # other people's diaries use it: remove it from your account and your own entries, keep it for them (without your name)
+        db.execute("DELETE FROM food_logs WHERE food_id=? AND user_id=?", (fid, uid))
+        db.execute("UPDATE food_items SET user_id=NULL, author_name='Former member' WHERE food_id=?", (fid,))
+    else:
+        db.execute("DELETE FROM food_items WHERE food_id=?", (fid,))
     db.commit()
-    return jsonify(ok=True) if cur.rowcount else err("Custom food not found.", 404)
+    return jsonify(ok=True)
 
 
 def macro_targets(u):
@@ -797,7 +1007,7 @@ def add_food_log():
     if day is None or meal not in MEALS or servings is None:
         return err("Choose a meal, a date and a valid number of servings.")
     db = get_db()
-    if not db.execute("SELECT 1 FROM food_items WHERE food_id=? AND (user_id IS NULL OR user_id=?)",
+    if not db.execute("SELECT 1 FROM food_items f WHERE f.food_id=? AND " + VISIBLE,
                       (d.get("food_id"), g.user["user_id"])).fetchone():
         return err("Food not found.", 404)
     cur = db.execute("INSERT INTO food_logs (user_id, food_id, log_date, meal_type, servings) VALUES (?,?,?,?,?)",
@@ -961,19 +1171,12 @@ def dashboard():
     m_start = today.replace(day=1)
     pm_end = m_start - timedelta(days=1)
     pm_start = pm_end.replace(day=1)
-    vol_by_ex = db.execute(
-        "SELECT e.exercise_id, e.exercise_name,"
-        " SUM(CASE WHEN s.session_date>=? THEN ws.weight*ws.repetitions ELSE 0 END) AS this_m,"
-        " SUM(CASE WHEN s.session_date>=? AND s.session_date<=? THEN ws.weight*ws.repetitions ELSE 0 END) AS last_m"
-        " FROM workout_sets ws JOIN workout_sessions s ON s.session_id=ws.session_id"
-        " JOIN exercises e ON e.exercise_id=ws.exercise_id WHERE s.user_id=? GROUP BY e.exercise_id",
-        (m_start.isoformat(), pm_start.isoformat(), pm_end.isoformat(), uid)).fetchall()
-    for r in sorted(vol_by_ex, key=lambda r: -(r["this_m"] or 0))[:3]:
-        if r["this_m"] and r["last_m"]:
-            ch = (r["this_m"] - r["last_m"]) / r["last_m"] * 100
-            if abs(ch) >= 5:
-                insights.append(f"Your logged {r['exercise_name']} volume {'increased' if ch > 0 else 'decreased'} "
-                                f"{abs(ch):.0f}% this month compared with last month.")
+    b3_now = big3(db, uid)
+    b3_prev = {x["lift"]: x["est_1rm"] for x in big3(db, uid, before=(today - timedelta(days=30)).isoformat())["lifts"]}
+    for x in b3_now["lifts"]:
+        prev = b3_prev.get(x["lift"])
+        if x["est_1rm"] and prev and x["est_1rm"] - prev >= 1:
+            insights.append(f"Your estimated {x['lift'].lower()} 1RM is {x['est_1rm'] - prev:.1f} {g.user['weight_unit']} higher than 30 days ago.")
     if this_week:
         goal = g.user["weekly_goal"]
         insights.append(f"You've logged {len(this_week)} session{'s' if len(this_week) != 1 else ''} this week"
@@ -996,7 +1199,7 @@ def dashboard():
         workouts={"this_week": len(this_week), "weekly_goal": g.user["weekly_goal"], "recent": sessions[:5],
                   "weekly": weekly, "streak_weeks": streak, "total_sessions": len(sessions),
                   "this_week_volume": round(sum(s["volume"] for s in this_week), 1)},
-        strength={"prs": prs},
+        strength={"prs": prs, "big3": b3_now},
         nutrition={"totals": totals, "target": g.user["calorie_target"], "targets": macro_targets(g.user),
                    "remaining": round(g.user["calorie_target"] - totals["calories"])},
         sleep=sleep, insights=insights, weight_unit=g.user["weight_unit"],
@@ -1013,6 +1216,332 @@ def partner():
                     "Product links open the real Gymshark website for reference only; prices, stock and colours are set by Gymshark."),
         brand="Gymshark", official_store="https://www.gymshark.com", promo_code="FITPULSE10",
         promo_text="Member perk idea: 10% off", products=seed_data.MOCK_PRODUCTS)
+
+
+# --------------------------------------------------------------------------- account security (release 2)
+LOCK_AFTER_FAILS, LOCK_MINUTES = 5, 15
+
+
+def _now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@app.post("/api/auth/reset")
+def reset_password():
+    """Forgot password: email + the recovery code shown at sign-up. A new recovery code is issued after a reset."""
+    d = request.get_json(silent=True) or {}
+    email = (d.get("email") or "").strip().lower()
+    new_pw = d.get("new_password") or ""
+    if len(new_pw) < 8:
+        return err("Choose a new password of at least 8 characters.")
+    db = get_db()
+    u = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+    if u and u["reset_locked_until"] and u["reset_locked_until"] > _now().isoformat():
+        return err("Too many attempts. Please wait a few minutes and try again.", 429)
+    ok = bool(u and u["recovery_hash"] and check_password_hash(u["recovery_hash"], norm_code(d.get("recovery_code"))))
+    if not ok:
+        if u:
+            fails = (u["reset_fail"] or 0) + 1
+            lock = (_now() + timedelta(minutes=LOCK_MINUTES)).isoformat() if fails >= LOCK_AFTER_FAILS else None
+            db.execute("UPDATE users SET reset_fail=?, reset_locked_until=? WHERE user_id=?",
+                       (0 if lock else fails, lock, u["user_id"]))
+            db.commit()
+        return err("That email and recovery code don't match.", 401)
+    code = new_recovery_code()
+    db.execute("UPDATE users SET password_hash=?, token_version=token_version+1, reset_fail=0, reset_locked_until=NULL,"
+               " recovery_hash=? WHERE user_id=?",
+               (generate_password_hash(new_pw), generate_password_hash(norm_code(code)), u["user_id"]))
+    db.commit()
+    u = db.execute("SELECT * FROM users WHERE user_id=?", (u["user_id"],)).fetchone()
+    return jsonify(token=make_token(u["user_id"], u["token_version"]), user=public_user(u), recovery_code=code)
+
+
+@app.post("/api/me/password")
+@login_required
+def change_password():
+    d = request.get_json(silent=True) or {}
+    if not check_password_hash(g.user["password_hash"], d.get("current_password") or ""):
+        return err("Your current password is incorrect.", 403)
+    new_pw = d.get("new_password") or ""
+    if len(new_pw) < 8:
+        return err("Choose a new password of at least 8 characters.")
+    db = get_db()
+    db.execute("UPDATE users SET password_hash=?, token_version=token_version+1 WHERE user_id=?",
+               (generate_password_hash(new_pw), g.user["user_id"]))
+    db.commit()
+    u = db.execute("SELECT * FROM users WHERE user_id=?", (g.user["user_id"],)).fetchone()
+    return jsonify(token=make_token(u["user_id"], u["token_version"]), user=public_user(u))
+
+
+@app.post("/api/me/recovery-code")
+@login_required
+def regenerate_recovery_code():
+    d = request.get_json(silent=True) or {}
+    if not check_password_hash(g.user["password_hash"], d.get("password") or ""):
+        return err("Your password is incorrect.", 403)
+    code = new_recovery_code()
+    db = get_db()
+    db.execute("UPDATE users SET recovery_hash=? WHERE user_id=?", (generate_password_hash(norm_code(code)), g.user["user_id"]))
+    db.commit()
+    return jsonify(recovery_code=code)
+
+
+# --------------------------------------------------------------------------- water, creatine, body weight, today
+def water_target(u):
+    if u["water_target_ml"]:
+        return u["water_target_ml"]
+    goal = u["diet_goal"] or "maintain"
+    if u["weight_kg"]:
+        return int(min(4500, max(2000, round(u["weight_kg"] * WATER_ML_PER_KG[goal] / 250) * 250)))
+    return {"cut": 3000, "maintain": 2000, "bulk": 4000}[goal]
+
+
+def _day_arg(default=None):
+    day = parse_date(request.args.get("date") or (request.get_json(silent=True) or {}).get("log_date"), default or date.today())
+    return day
+
+
+@app.get("/api/water")
+@login_required
+def get_water():
+    day = _day_arg()
+    if day is None:
+        return err("Invalid date.")
+    ents = rows(get_db().execute("SELECT water_id, amount_ml FROM water_logs WHERE user_id=? AND log_date=? ORDER BY water_id",
+                                 (g.user["user_id"], day.isoformat())))
+    return jsonify(date=day.isoformat(), entries=ents, total_ml=sum(e["amount_ml"] for e in ents), target_ml=water_target(g.user))
+
+
+@app.post("/api/water")
+@login_required
+def add_water():
+    d = request.get_json(silent=True) or {}
+    day = parse_date(d.get("log_date"), date.today())
+    ml = num(d.get("amount_ml"), 10, 2000)
+    if day is None or ml is None:
+        return err("Enter an amount between 10 and 2000 ml.")
+    db = get_db()
+    cur = db.execute("INSERT INTO water_logs (user_id, log_date, amount_ml) VALUES (?,?,?)", (g.user["user_id"], day.isoformat(), int(ml)))
+    db.commit()
+    return jsonify(water_id=cur.lastrowid), 201
+
+
+@app.delete("/api/water/<int:wid>")
+@login_required
+def del_water(wid):
+    db = get_db()
+    cur = db.execute("DELETE FROM water_logs WHERE water_id=? AND user_id=?", (wid, g.user["user_id"]))
+    db.commit()
+    return jsonify(ok=True) if cur.rowcount else err("Entry not found.", 404)
+
+
+@app.post("/api/creatine")
+@login_required
+def log_creatine():
+    """Tick / untick today's creatine dose (opt-in feature)."""
+    d = request.get_json(silent=True) or {}
+    day = parse_date(d.get("log_date"), date.today())
+    if day is None:
+        return err("Invalid date.")
+    if not g.user["creatine_opt"]:
+        return err("Turn on the creatine tracker in Settings first.", 409)
+    db = get_db()
+    if d.get("taken", True):
+        db.execute("INSERT INTO creatine_logs (user_id, log_date, grams) VALUES (?,?,?)"
+                   " ON CONFLICT(user_id, log_date) DO UPDATE SET grams=excluded.grams",
+                   (g.user["user_id"], day.isoformat(), g.user["creatine_dose_g"] or CREATINE_DEFAULT_G))
+    else:
+        db.execute("DELETE FROM creatine_logs WHERE user_id=? AND log_date=?", (g.user["user_id"], day.isoformat()))
+    db.commit()
+    return jsonify(ok=True)
+
+
+def weight_trend(entries, goal):
+    """kg per week from a straight-line fit over the last 28 days (needs >= 3 entries spanning >= 7 days)."""
+    if not entries:
+        return None
+    latest = entries[-1]
+    last_day = parse_date(latest["log_date"])
+    recent = [e for e in entries if (last_day - parse_date(e["log_date"])).days <= 28]
+    out = {"latest_kg": latest["weight_kg"], "latest_date": latest["log_date"], "weekly_change_kg": None, "note": None,
+           "avg_7d": None}
+    last7 = [e["weight_kg"] for e in entries if (last_day - parse_date(e["log_date"])).days <= 6]
+    out["avg_7d"] = round(sum(last7) / len(last7), 1) if last7 else None
+    xs = [(parse_date(e["log_date"]) - parse_date(recent[0]["log_date"])).days for e in recent]
+    if len(recent) >= 3 and max(xs) >= 7:
+        mx, my = sum(xs) / len(xs), sum(e["weight_kg"] for e in recent) / len(recent)
+        var = sum((x - mx) ** 2 for x in xs)
+        slope = sum((x - mx) * (e["weight_kg"] - my) for x, e in zip(xs, recent)) / var if var else 0
+        wk = round(slope * 7, 2)
+        out["weekly_change_kg"] = wk
+        pct = wk / latest["weight_kg"] * 100
+        if goal == "bulk":
+            out["note"] = ("Gaining about 0.25-0.5% of body weight a week is a commonly suggested lean-bulk pace. "
+                           + ("You're below that range." if pct < 0.1 else "You're in that range." if pct <= 0.5
+                              else "That's faster than usual, so more of it is likely to be fat."))
+        elif goal == "cut":
+            out["note"] = ("Losing about 0.5-1% of body weight a week is a commonly suggested pace. "
+                           + ("You're not losing weight yet." if pct > -0.1 else "You're below that range." if pct > -0.5
+                              else "You're in that range." if pct >= -1 else "That's faster than usual; consider a smaller deficit."))
+        else:
+            out["note"] = "Your weight is roughly steady." if abs(pct) < 0.25 else "Your weight is drifting from steady."
+    return out
+
+
+@app.get("/api/weight")
+@login_required
+def list_weight():
+    days = int(num(request.args.get("days", 120), 7, 3650) or 120)
+    start = (date.today() - timedelta(days=days)).isoformat()
+    ents = rows(get_db().execute("SELECT weight_id, log_date, weight_kg, note FROM weight_logs WHERE user_id=? AND log_date>=?"
+                                 " ORDER BY log_date", (g.user["user_id"], start)))
+    return jsonify(entries=ents, trend=weight_trend(ents, g.user["diet_goal"]), goal=g.user["diet_goal"])
+
+
+@app.post("/api/weight")
+@login_required
+def add_weight():
+    d = request.get_json(silent=True) or {}
+    day = parse_date(d.get("log_date"), date.today())
+    kg = num(d.get("weight_kg"), 20, 400)
+    if day is None or kg is None:
+        return err("Enter a valid date and weight.")
+    db, uid = get_db(), g.user["user_id"]
+    db.execute("INSERT INTO weight_logs (user_id, log_date, weight_kg, note) VALUES (?,?,?,?)"
+               " ON CONFLICT(user_id, log_date) DO UPDATE SET weight_kg=excluded.weight_kg, note=excluded.note",
+               (uid, day.isoformat(), round(kg, 2), (d.get("note") or "").strip()[:200]))
+    newest = db.execute("SELECT log_date, weight_kg FROM weight_logs WHERE user_id=? ORDER BY log_date DESC LIMIT 1", (uid,)).fetchone()
+    db.execute("UPDATE users SET weight_kg=? WHERE user_id=?", (newest["weight_kg"], uid))  # keep the profile weight current
+    db.commit()
+    return jsonify(ok=True), 201
+
+
+@app.delete("/api/weight/<int:wid>")
+@login_required
+def del_weight(wid):
+    db = get_db()
+    cur = db.execute("DELETE FROM weight_logs WHERE weight_id=? AND user_id=?", (wid, g.user["user_id"]))
+    db.commit()
+    return jsonify(ok=True) if cur.rowcount else err("Entry not found.", 404)
+
+
+@app.get("/api/today")
+@login_required
+def today_summary():
+    """Everything the 'Today' checklist needs in one request."""
+    db, uid = get_db(), g.user["user_id"]
+    day = (parse_date(request.args.get("date"), date.today()) or date.today()).isoformat()
+    water = db.execute("SELECT COALESCE(SUM(amount_ml),0) AS t FROM water_logs WHERE user_id=? AND log_date=?", (uid, day)).fetchone()["t"]
+    creatine = db.execute("SELECT 1 FROM creatine_logs WHERE user_id=? AND log_date=?", (uid, day)).fetchone()
+    wlog = db.execute("SELECT weight_kg FROM weight_logs WHERE user_id=? AND log_date=?", (uid, day)).fetchone()
+    meals = [r[0] for r in db.execute("SELECT DISTINCT meal_type FROM food_logs WHERE user_id=? AND log_date=?", (uid, day))]
+    sess = db.execute("SELECT COUNT(*) FROM workout_sessions WHERE user_id=? AND session_date=?", (uid, day)).fetchone()[0]
+    sleep = db.execute("SELECT 1 FROM sleep_logs WHERE user_id=? AND sleep_date=?", (uid, day)).fetchone()
+    return jsonify(date=day, water={"total_ml": int(water), "target_ml": water_target(g.user)},
+                   creatine={"opt_in": bool(g.user["creatine_opt"]), "dose_g": g.user["creatine_dose_g"] or CREATINE_DEFAULT_G,
+                             "taken": bool(creatine)},
+                   weight={"today_kg": wlog["weight_kg"] if wlog else None, "profile_kg": g.user["weight_kg"]},
+                   meals_logged=sorted(meals, key=MEALS.index), workouts=int(sess), sleep_logged=bool(sleep))
+
+
+# --------------------------------------------------------------------------- workout split templates
+@app.get("/api/splits")
+@login_required
+def list_splits():
+    return jsonify([{"key": k, "label": v["label"], "days": [{"name": n, "muscles": [m for m, _ in slots]} for n, slots in v["days"]]}
+                    for k, v in seed_data.SPLITS.items()])
+
+
+def _pick_exercises(db, slots, equipment, strict, used):
+    chosen = []
+    for muscle, count in slots:
+        lib = db.execute("SELECT exercise_id, exercise_name, equipment FROM exercises WHERE muscle_group=? AND user_id IS NULL"
+                         " ORDER BY exercise_id", (muscle,)).fetchall()
+        lib = [e for e in lib if e["exercise_id"] not in used]
+        pref = [e for e in lib if e["equipment"] in equipment] if equipment else lib
+        rest = [] if (strict and equipment) else [e for e in lib if e not in pref]
+        for i, e in enumerate((pref + rest)[:count]):
+            used.add(e["exercise_id"])
+            chosen.append((e["exercise_id"], 4 if not chosen else 3, 6 if not chosen else (8 if i == 0 else 12)))
+    return chosen
+
+
+@app.post("/api/routines/from-template")
+@login_required
+def routines_from_template():
+    """Create routines from a split (Push/Pull/Legs, Upper/Lower, Bro split) or a custom muscle + equipment pick.
+    Adds new routines only; existing routines are never touched."""
+    d = request.get_json(silent=True) or {}
+    equipment = [e for e in (d.get("equipment") or []) if isinstance(e, str)][:8]
+    strict = bool(d.get("strict"))
+    key = d.get("split")
+    db, uid = get_db(), g.user["user_id"]
+    if key == "custom":
+        muscles = [m for m in (d.get("muscles") or []) if isinstance(m, str)][:6]
+        per = int(num(d.get("per_muscle", 3), 1, 8) or 3)
+        name = (d.get("name") or "").strip() or " + ".join(muscles)
+        if not muscles:
+            return err("Pick at least one muscle group.")
+        days = [(name[:60], [(m, per) for m in muscles])]
+    elif key in seed_data.SPLITS:
+        wanted = set(d.get("days") or [n for n, _ in seed_data.SPLITS[key]["days"]])
+        days = [(n, s) for n, s in seed_data.SPLITS[key]["days"] if n in wanted]
+        if not days:
+            return err("Pick at least one day.")
+    else:
+        return err("Unknown split.")
+    existing = {r[0].lower() for r in db.execute("SELECT routine_name FROM routines WHERE user_id=?", (uid,))}
+    made = []
+    for dname, slots in days:
+        items = _pick_exercises(db, slots, equipment, strict, set())
+        if not items:
+            continue
+        final, n = dname, 2
+        while final.lower() in existing:
+            final, n = f"{dname} ({n})", n + 1
+        existing.add(final.lower())
+        rid = db.execute("INSERT INTO routines (user_id, routine_name) VALUES (?,?)", (uid, final)).lastrowid
+        for pos, (eid, sets, reps) in enumerate(items):
+            db.execute("INSERT INTO routine_exercises (routine_id, exercise_id, position, target_sets, target_reps) VALUES (?,?,?,?,?)",
+                       (rid, eid, pos, sets, reps))
+        made.append({"routine_id": rid, "routine_name": final, "exercises": len(items)})
+    if not made:
+        return err("No exercises matched. Try a different equipment choice or turn off 'only this equipment'.")
+    db.commit()
+    return jsonify(created=made), 201
+
+
+# --------------------------------------------------------------------------- powerlifting big 3
+def big3(db, uid, before=None):
+    """Best estimated 1RM (Epley, sets of 1-12 reps) for squat, bench and deadlift."""
+    out, total, complete = [], 0.0, True
+    for label, ename in seed_data.BIG3:
+        sql = ("SELECT ws.weight, ws.repetitions, s.session_date FROM workout_sets ws"
+               " JOIN workout_sessions s ON s.session_id=ws.session_id JOIN exercises e ON e.exercise_id=ws.exercise_id"
+               " WHERE s.user_id=? AND e.exercise_name=? AND e.user_id IS NULL AND ws.weight>0 AND ws.repetitions<=12")
+        args = [uid, ename]
+        if before:
+            sql += " AND s.session_date<?"
+            args.append(before)
+        sets = db.execute(sql, args).fetchall()
+        if not sets:
+            out.append({"lift": label, "exercise": ename, "est_1rm": None})
+            complete = False
+            continue
+        best = max(sets, key=lambda r: (epley(r["weight"], r["repetitions"]), r["session_date"]))
+        heavy = max(sets, key=lambda r: (r["weight"], r["session_date"]))
+        e1 = round(epley(best["weight"], best["repetitions"]), 1)
+        total += e1
+        out.append({"lift": label, "exercise": ename, "est_1rm": e1,
+                    "from": {"weight": best["weight"], "reps": best["repetitions"], "date": best["session_date"]},
+                    "heaviest": {"weight": heavy["weight"], "reps": heavy["repetitions"], "date": heavy["session_date"]}})
+    return {"lifts": out, "total": round(total, 1) if complete else None}
+
+
+@app.get("/api/prs/big3")
+@login_required
+def prs_big3():
+    return jsonify(big3(get_db(), g.user["user_id"]))
 
 
 # --------------------------------------------------------------------------- misc

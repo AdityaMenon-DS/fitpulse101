@@ -316,3 +316,28 @@ MOCK_PRODUCTS = [
      "url": GS + "/products/gymshark-shaker-bottle-bottles-black-aw26",
      "browse_url": GS + "/collections/accessories", "browse_label": "All accessories"},
 ]
+
+
+# --------------------------------------------------------------------------- workout split templates
+# Each day is a list of (muscle group, how many exercises). Exercises are picked from the library in this
+# order (big compound lifts first), preferring the equipment the user chooses.
+SPLITS = {
+    "ppl": {"label": "Push / Pull / Legs", "days": [
+        ("Push", [("Chest", 3), ("Shoulders", 2), ("Triceps", 2)]),
+        ("Pull", [("Back", 4), ("Biceps", 2)]),
+        ("Legs", [("Quads", 3), ("Hamstrings", 2), ("Calves", 1)]),
+    ]},
+    "upper_lower": {"label": "Upper / Lower", "days": [
+        ("Upper", [("Chest", 2), ("Back", 2), ("Shoulders", 1), ("Biceps", 1), ("Triceps", 1)]),
+        ("Lower", [("Quads", 2), ("Hamstrings", 2), ("Glutes", 1), ("Calves", 1)]),
+    ]},
+    "bro": {"label": "Bro split (one muscle a day)", "days": [
+        ("Chest day", [("Chest", 5)]),
+        ("Back day", [("Back", 5)]),
+        ("Shoulder day", [("Shoulders", 5)]),
+        ("Arm day", [("Biceps", 3), ("Triceps", 3)]),
+        ("Leg day", [("Quads", 3), ("Hamstrings", 2), ("Calves", 1)]),
+    ]},
+}
+# the three powerlifting lifts shown as "big 3" (built-in exercise names)
+BIG3 = (("Squat", "Barbell Back Squat"), ("Bench", "Barbell Bench Press"), ("Deadlift", "Deadlift"))
