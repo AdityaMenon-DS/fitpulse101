@@ -380,7 +380,7 @@ const WorkoutsView = {
 
     const ytLink = e => (e.video_id ? ytWatchUrl(e.video_id) : ytSearchUrl(e.exercise_name));
     const ytLinkFor = (eid, name) => { const e = exercises.value.find(x => x.exercise_id === eid); return e && e.video_id ? ytWatchUrl(e.video_id) : ytSearchUrl(name); };
-    return { sq, big, splits, sp, showSplit, EQUIP, curSplit, splitMuscles, selectSplit, toggle, buildSplit, rbPick, ytLink, ytLinkFor, demo, tab, unit, exercises, meta, routines, sessions, err, draft, pick, saving, addPicked, loadRoutine, resetDraft, saveSession, editSession, delSession, openSession, groupSets,
+    return { addBlock, loadExercises, sq, big, splits, sp, showSplit, EQUIP, curSplit, splitMuscles, selectSplit, toggle, buildSplit, rbPick, ytLink, ytLinkFor, demo, tab, unit, exercises, meta, routines, sessions, err, draft, pick, saving, addPicked, loadRoutine, resetDraft, saveSession, editSession, delSession, openSession, groupSets,
       rb, showRB, newRoutine, editRoutine, rbAdd, rbMove, saveRoutine, delRoutine, lib, filtered, ce, addCustomExercise, trained, prog, progEx, metric, progPoints, metricLabel, nf, fmtDate };
   },
   template: `
@@ -496,12 +496,12 @@ const NutritionView = {
     const meals = ['breakfast', 'mid_morning', 'lunch', 'snacks', 'dinner'];
     async function load() { try { day.value = await api('/food-logs?date=' + date.value); } catch (e) { err.value = e.message; } loadWater(); loadToday(); }
     /* water + creatine */
-    const water = ref(null), today = ref(null), customMl = ref('');
+    const water = ref(null), daily = ref(null), customMl = ref('');
     async function loadWater() { try { water.value = await api('/water?date=' + date.value); } catch (_) { /* optional */ } }
-    async function loadToday() { try { today.value = await api('/today?date=' + date.value); } catch (_) { /* optional */ } }
+    async function loadToday() { try { daily.value = await api('/today?date=' + date.value); } catch (_) { /* optional */ } }
     async function addWater(ml) { err.value = ''; try { await api('/water', { method: 'POST', body: { amount_ml: ml, log_date: date.value } }); await loadWater(); } catch (e) { err.value = e.message; } }
     async function delWater(w) { await api('/water/' + w.water_id, { method: 'DELETE' }); await loadWater(); }
-    async function toggleCreatine() { await api('/creatine', { method: 'POST', body: { log_date: date.value, taken: !today.value.creatine.taken } }); await loadToday(); }
+    async function toggleCreatine() { await api('/creatine', { method: 'POST', body: { log_date: date.value, taken: !daily.value.creatine.taken } }); await loadToday(); }
     onMounted(() => { load(); loadHistory(); });
     watch(date, load);
     const pct = computed(() => day.value ? Math.min(100, (day.value.totals.calories / day.value.target) * 100) : 0);
@@ -540,7 +540,7 @@ const NutritionView = {
     const hist = ref([]);
     async function loadHistory() { hist.value = await api('/food-logs/history?days=14'); }
     const histBars = computed(() => hist.value.map(h => ({ label: fmtDate(h.date), value: h.calories })));
-    return { water, today, customMl, addWater, delWater, toggleCreatine, shareFood, unshareFood, reportFood, date, day, err, meals, MEAL_LABELS, pct, over, macroRows, adding, q, cuisine, foods, cuisines, chosen, servings, openAdd, addEntry, delEntry, updServings, showCustom, cf, saveCustom, delCustom, histBars, nf, fmtLong, shift: n => (date.value = shiftDate(date.value, n)), today: todayISO, state };
+    return { water, daily, customMl, addWater, delWater, toggleCreatine, shareFood, unshareFood, reportFood, date, day, err, meals, MEAL_LABELS, pct, over, macroRows, adding, q, cuisine, foods, cuisines, chosen, servings, openAdd, addEntry, delEntry, updServings, showCustom, cf, saveCustom, delCustom, histBars, nf, fmtLong, shift: n => (date.value = shiftDate(date.value, n)), today: todayISO, state };
   },
   template: `
   <div>
@@ -569,8 +569,8 @@ const NutritionView = {
             <div v-if="water.entries.length" class="row wrap" style="margin-top:8px"><span v-for="w in water.entries" :key="w.water_id" class="chip">{{ w.amount_ml }} ml <button class="iconbtn" style="padding:0 4px;min-width:0;min-height:0" :aria-label="'Remove '+w.amount_ml+' ml'" @click="delWater(w)">✕</button></span></div>
             <div class="small muted" style="margin-top:10px">Your target comes from your goal and weight (change it in Settings). Needs vary with heat and sweat. Drink to thirst and don't force large amounts.</div></div>
           <div v-else class="muted">Loading…</div></div>
-        <div v-if="state.user.creatine_opt && today" class="card"><h3>⚡ Creatine</h3>
-          <div class="row between"><div class="stat">{{ today.creatine.dose_g }}<small>g</small></div><button class="btn" :class="{ghost: today.creatine.taken}" @click="toggleCreatine">{{ today.creatine.taken ? '✓ Taken (undo)' : 'Mark as taken' }}</button></div>
+        <div v-if="state.user.creatine_opt && daily" class="card"><h3>⚡ Creatine</h3>
+          <div class="row between"><div class="stat">{{ daily.creatine.dose_g }}<small>g</small></div><button class="btn" :class="{ghost: daily.creatine.taken}" @click="toggleCreatine">{{ daily.creatine.taken ? '✓ Taken (undo)' : 'Mark as taken' }}</button></div>
           <div class="small muted" style="margin-top:10px">Your body makes and gets roughly 2 g a day from food, so a common plan is a 3 g supplement (3–5 g is the usual range), taken at any consistent time. Optional. Ask a doctor first if you have kidney problems or take medication. Not medical advice.</div></div>
         <div v-else class="card"><h3>⚡ Creatine tracker</h3><div class="muted">Optional: add a daily creatine checklist (a 3 g supplement on top of the ~2 g your body and food provide) in <a href="#settings">Settings</a>.</div></div>
       </div>
