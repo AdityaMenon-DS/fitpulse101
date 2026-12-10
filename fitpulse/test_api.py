@@ -39,7 +39,7 @@ class FitPulseAPI(unittest.TestCase):
             self.assertGreater(len(self.get(f"/api/foods?cuisine={cuisine}").json["items"]), 10, cuisine)
         self.assertTrue(self.get("/api/foods?q=biryani").json["items"])
         rs = self.get("/api/routines").json
-        self.assertEqual(sorted(r["routine_name"] for r in rs), ["Biceps & Triceps", "Chest & Back", "Shoulders & Squats"])  # default routines
+        self.assertEqual(sorted(r["routine_name"] for r in rs), ["Menon (Biceps & Triceps)", "Menon (Chest & Back)", "Menon (Shoulders & Squats)"])  # default routines
         self.assertEqual([len(r["exercises"]) for r in sorted(rs, key=lambda r: r["routine_name"])], [5, 7, 4])
 
     def test_03_workout_volume_and_prs(self):

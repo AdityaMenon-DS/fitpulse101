@@ -268,7 +268,7 @@ class Migration(unittest.TestCase):
         self.assertEqual(c.execute("SELECT COUNT(*) FROM workout_sessions").fetchone()[0], 1)
         c.close(); c = sqlite3.connect(path)
         self.assertEqual(c.execute("SELECT routine_name FROM routines WHERE user_id=1 ORDER BY routine_name").fetchall(),
-                         [("Biceps & Triceps",), ("Chest & Back",), ("Shoulders & Squats",)])  # existing users get the new defaults once
+                         [("Menon (Biceps & Triceps)",), ("Menon (Chest & Back)",), ("Menon (Shoulders & Squats)",)])  # existing users get the new defaults once
         c.execute("INSERT INTO food_logs (user_id,food_id,log_date,meal_type,servings) VALUES (1,1,'2026-12-02','mid_morning',1)")  # new meal now allowed
         self.assertEqual(c.execute("SELECT COUNT(*) FROM weight_logs").fetchone()[0], 0)  # new tables exist
         self.assertIn("recovery_hash", [r[1] for r in c.execute("PRAGMA table_info(users)")])

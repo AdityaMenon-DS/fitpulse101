@@ -184,6 +184,10 @@ def init_db():
             if vid:
                 db.execute("UPDATE exercises SET video_id=? WHERE exercise_name=? AND user_id IS NULL", (vid, r["exercise_name"]))
         _share_existing_customs(db)
+        for old, new in seed_data.OLD_STARTER_NAMES.items():  # the defaults were first added without the "Menon" name
+            if db.execute("SELECT 1 FROM routines WHERE routine_name=?", (old,)).fetchone():
+                db.execute("UPDATE routines SET routine_name=? WHERE routine_name=? AND user_id IN (SELECT user_id FROM users WHERE starter_v=1)"
+                           " AND NOT EXISTS (SELECT 1 FROM routines r2 WHERE r2.user_id=routines.user_id AND r2.routine_name=?)", (new, old, new))
         # everyone gets the default routines once (existing routines are never touched or removed)
         for u in db.execute("SELECT user_id FROM users WHERE starter_v=0").fetchall():
             add_starter_routines(db, u["user_id"])

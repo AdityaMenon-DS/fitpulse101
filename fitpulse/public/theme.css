@@ -147,7 +147,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .stat + .bar, .stat ~ .bar { margin-top: 10px; }
 
 /* phone: never let anything make the page wider than the screen (that is what forces pinch-zooming) */
-html, body { max-width: 100%; overflow-x: hidden; }
+html, body { max-width: 100%; overflow-x: clip; }  /* clip (not hidden) so the page itself keeps scrolling */
 body::before, body::after { max-width: 100vw; }
 .shell { grid-template-columns: 230px minmax(0, 1fr); }
 .main, .authgrid > *, .grid > *, .card, .row > .grow { min-width: 0; }
