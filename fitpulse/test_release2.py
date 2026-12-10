@@ -177,6 +177,18 @@ class Release2(unittest.TestCase):
         call(a, "delete", f"/api/foods/{codes[1]}")  # the limit counts live shared foods, so deleting frees a slot
         self.assertEqual(call(a, "post", "/api/foods", {"food_name": "Later food", "serving_description": "1", "calories": 50}).status_code, 201)
 
+    def test_edit_own_food(self):
+        a, b = make_user("Aditya"), make_user("Bella")
+        food = {"food_name": "Edit Me", "serving_description": "1 bowl", "calories": 200, "protein": 10, "carbohydrates": 20, "fats": 8}
+        fid = call(a, "post", "/api/foods", food).json["food_id"]
+        r = call(a, "put", f"/api/foods/{fid}", {**food, "calories": 250, "serving_description": "1 big bowl"})
+        self.assertEqual((r.status_code, r.json["calories"], r.json["serving_description"]), (200, 250, "1 big bowl"))
+        self.assertEqual(call(b, "put", f"/api/foods/{fid}", food).status_code, 404)  # only the author
+        call(a, "post", "/api/foods", {**food, "food_name": "Other food"})
+        self.assertEqual(call(a, "put", f"/api/foods/{fid}", {**food, "food_name": "other FOOD"}).status_code, 409)  # names stay unique
+        self.assertEqual(call(a, "put", f"/api/foods/{fid}", {**food, "food_name": "Edit Me Too"}).status_code, 200)
+        self.assertEqual(call(a, "put", f"/api/foods/{fid}", {**food, "calories": ""}).status_code, 400)
+
     def test_shared_unique_exercises(self):
         a, b = make_user("Aditya"), make_user("Bella")
         ex = {"exercise_name": "Cable Fly Low", "muscle_group": "Chest", "equipment": "Cable"}

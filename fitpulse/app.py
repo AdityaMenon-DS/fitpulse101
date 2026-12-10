@@ -1021,6 +1021,30 @@ def share_food(fid):
     return jsonify(_food_row(db, fid, uid))
 
 
+@app.put("/api/foods/<int:fid>")
+@login_required
+def edit_food(fid):
+    """The person who added a food can correct its details (name stays unique across the list)."""
+    d = request.get_json(silent=True) or {}
+    db, uid = get_db(), g.user["user_id"]
+    row = db.execute("SELECT * FROM food_items WHERE food_id=? AND user_id=? AND source IN ('community','custom')", (fid, uid)).fetchone()
+    if not row:
+        return err("You can only edit foods you added.", 404)
+    f, msg = _food_fields(d, True)
+    if msg:
+        return err(msg)
+    dup = db.execute(
+        "SELECT COALESCE(u.name, f.author_name, 'Former member') AS author FROM food_items f LEFT JOIN users u ON u.user_id=f.user_id"
+        " WHERE (f.source='builtin' OR (f.source='community' AND f.is_hidden=0)) AND LOWER(f.food_name)=? AND f.food_id<>?",
+        (" ".join(f["name"].lower().split()), fid)).fetchone()
+    if dup:
+        return err(f"'{f['name']}' already exists in the food list (added by {dup['author']}).", 409)
+    db.execute("UPDATE food_items SET food_name=?, cuisine=?, serving_description=?, calories=?, protein=?, carbohydrates=?, fats=? WHERE food_id=?",
+               (f["name"], f["cuisine"], f["serving"], f["cal"], *f["vals"], fid))
+    db.commit()
+    return jsonify(_food_row(db, fid, uid))
+
+
 @app.post("/api/foods/<int:fid>/report")
 @login_required
 def report_food(fid):

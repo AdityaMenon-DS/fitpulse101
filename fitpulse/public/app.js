@@ -613,10 +613,19 @@ const NutritionView = {
 
     /* custom food */
     const showCustom = ref(false), cf = reactive({ food_name: '', cuisine: 'Custom', serving_description: '', calories: '', protein: '', carbohydrates: '', fats: '' });
+    const editId = ref(null);
+    const blankCf = () => Object.assign(cf, { food_name: '', cuisine: 'Custom', serving_description: '', calories: '', protein: '', carbohydrates: '', fats: '' });
+    function startEdit(f) { Object.assign(cf, { food_name: f.food_name, cuisine: f.cuisine, serving_description: f.serving_description, calories: f.calories, protein: f.protein ?? '', carbohydrates: f.carbohydrates ?? '', fats: f.fats ?? '' }); editId.value = f.food_id; showCustom.value = true; err.value = ''; nextTick(() => document.getElementById('cf1')?.focus()); }
+    function cancelEdit() { editId.value = null; blankCf(); showCustom.value = false; err.value = ''; }
     async function saveCustom() {
       err.value = '';
-      try { const f = await api('/foods', { method: 'POST', body: cf }); Object.assign(cf, { food_name: '', serving_description: '', calories: '', protein: '', carbohydrates: '', fats: '' }); showCustom.value = false; await search(); chosen.value = f; toast('Custom food saved'); }
-      catch (e) { err.value = e.message; }
+      try {
+        const editing = editId.value;
+        const f = await api(editing ? '/foods/' + editing : '/foods', { method: editing ? 'PUT' : 'POST', body: cf });
+        editId.value = null; blankCf(); showCustom.value = false; await search(); chosen.value = f;
+        if (editing) await load();
+        toast(editing ? 'Food updated' : 'Food added for everyone');
+      } catch (e) { err.value = e.message; }
     }
     async function reportFood(f) { if (!confirm('Report this shared food as wrong or spam?')) return; try { const r = await api('/foods/' + f.food_id + '/report', { method: 'POST', body: { reason: 'reported' } }); toast(r.hidden ? 'Thanks, it has been hidden' : 'Thanks for the report'); chosen.value = null; await search(); } catch (e) { err.value = e.message; } }
     async function delCustom(f) { if (!confirm(`Delete "${f.food_name}"? Your own diary entries using it are removed too.${f.source === 'community' ? ' If other people already use it, it stays for them without your name.' : ''}`)) return; await api('/foods/' + f.food_id, { method: 'DELETE' }); chosen.value = null; await search(); await load(); }
@@ -629,7 +638,7 @@ const NutritionView = {
     async function loadHistory() { hist.value = await api('/food-logs/history?days=14'); }
     const histBars = computed(() => hist.value.map(h => ({ label: fmtDate(h.date), value: h.calories })));
     const protPoints = computed(() => hist.value.filter(h => h.protein > 0).map(h => ({ label: fmtDate(h.date), value: h.protein })));
-    return { ringSegs, macroSegs, mealSegs, protPoints, water, daily, customMl, addWater, delWater, toggleCreatine, reportFood, date, day, err, meals, MEAL_LABELS, pct, over, macroRows, adding, q, cuisine, foods, cuisines, chosen, servings, openAdd, addEntry, delEntry, updServings, showCustom, cf, saveCustom, delCustom, histBars, nf, fmtLong, shift: n => (date.value = shiftDate(date.value, n)), today: todayISO, state };
+    return { editId, startEdit, cancelEdit, ringSegs, macroSegs, mealSegs, protPoints, water, daily, customMl, addWater, delWater, toggleCreatine, reportFood, date, day, err, meals, MEAL_LABELS, pct, over, macroRows, adding, q, cuisine, foods, cuisines, chosen, servings, openAdd, addEntry, delEntry, updServings, showCustom, cf, saveCustom, delCustom, histBars, nf, fmtLong, shift: n => (date.value = shiftDate(date.value, n)), today: todayISO, state };
   },
   template: `
   <div>
@@ -693,15 +702,16 @@ const NutritionView = {
           <div class="row wrap"><div style="width:130px"><label for="srv">Servings</label><input id="srv" type="number" min="0.25" step="0.25" v-model.number="servings"></div>
             <div class="grow small muted">≈ <b style="color:var(--text)">{{ Math.round(chosen.calories*servings) }} kcal</b><span v-if="chosen.protein!=null"> · P {{ nf(chosen.protein*servings) }} g · C {{ nf(chosen.carbohydrates*servings) }} g · F {{ nf(chosen.fats*servings) }} g</span><span v-else> · no macro data for this food</span></div></div>
           <div class="row wrap"><button class="btn" @click="addEntry">Add to {{ MEAL_LABELS[adding].toLowerCase() }}</button>
+            <button v-if="chosen.mine" class="btn ghost sm" @click="startEdit(chosen)">Edit</button>
             <button v-if="chosen.mine" class="btn danger sm" @click="delCustom(chosen)">Delete</button>
             <button v-if="!chosen.mine && chosen.source==='community'" class="btn ghost sm" @click="reportFood(chosen)">Report</button></div></div>
         <div><button class="btn ghost sm" @click="showCustom=!showCustom">{{ showCustom ? 'Hide custom food form' : "Can't find it? Add it for everyone" }}</button></div>
-        <div v-if="showCustom" class="card stack" style="background:var(--bg2)"><h3>Add a new food (regional dish, homemade meal…)</h3>
+        <div v-if="showCustom" class="card stack" style="background:var(--bg2)"><h3>{{ editId ? 'Edit your food' : 'Add a new food (regional dish, homemade meal…)' }}</h3>
           <div class="grid g2"><div><label for="cf1">Name</label><input id="cf1" v-model="cf.food_name"></div><div><label for="cf2">Serving size</label><input id="cf2" v-model="cf.serving_description" placeholder="e.g. 1 bowl (200 g)"></div></div>
           <div class="grid g4"><div><label for="cf3">Calories (kcal)</label><input id="cf3" type="number" min="0" v-model="cf.calories"></div><div><label for="cf4">Protein (g, optional)</label><input id="cf4" type="number" min="0" v-model="cf.protein"></div><div><label for="cf5">Carbs (g, optional)</label><input id="cf5" type="number" min="0" v-model="cf.carbohydrates"></div><div><label for="cf6">Fats (g, optional)</label><input id="cf6" type="number" min="0" v-model="cf.fats"></div></div>
           <div class="small muted">Foods you add are shared with everyone and show "added by {{ state.user.name }}" (people can also search by your name). Each food name exists only once, so search first. Up to 5 new foods a day. Others can report wrong or spammy entries.</div>
           <div v-if="err" class="notice err" role="alert">{{ err }}</div>
-          <div><button class="btn" @click="saveCustom">Save custom food</button></div></div>
+          <div class="row"><button class="btn" @click="saveCustom">{{ editId ? 'Save changes' : 'Add food for everyone' }}</button><button v-if="editId" class="btn ghost" @click="cancelEdit">Cancel</button></div></div>
       </div>
     </template>
   </div>`,
