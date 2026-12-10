@@ -74,6 +74,9 @@ NEW_FOOD_COLS = [  # community foods (release 2)
     ("source", "TEXT NOT NULL DEFAULT 'builtin'"),  # builtin | custom (private) | community (shared)
     ("is_hidden", "INTEGER NOT NULL DEFAULT 0"), ("author_name", "TEXT"), ("created_at", "TEXT"),
 ]
+NEW_EX_COLS = [  # shared custom exercises (release 3)
+    ("shared", "INTEGER NOT NULL DEFAULT 0"), ("author_name", "TEXT"), ("created_at", "TEXT"),
+]
 MEAL_CHECK = "CHECK (meal_type IN ('breakfast','mid_morning','lunch','snacks','dinner'))"
 
 
@@ -109,6 +112,27 @@ def _migrate_meals(db):
         """)
 
 
+def _norm(s):
+    return " ".join((s or "").lower().split())
+
+
+def _share_existing_customs(db):
+    """Release 3: custom exercises and foods are shared with everyone. Existing private ones are shared too,
+    unless the name is already taken (those stay private to their owner, nothing is deleted)."""
+    taken = {_norm(r[0]) for r in db.execute("SELECT exercise_name FROM exercises WHERE user_id IS NULL OR shared=1")}
+    for r in db.execute("SELECT e.exercise_id, e.exercise_name, u.name FROM exercises e JOIN users u ON u.user_id=e.user_id"
+                        " WHERE e.user_id IS NOT NULL AND e.shared=0 ORDER BY e.exercise_id").fetchall():
+        if _norm(r["exercise_name"]) not in taken:
+            taken.add(_norm(r["exercise_name"]))
+            db.execute("UPDATE exercises SET shared=1, author_name=?, created_at=? WHERE exercise_id=?", (r["name"], _now().isoformat(), r["exercise_id"]))
+    ftaken = {_norm(r[0]) for r in db.execute("SELECT food_name FROM food_items WHERE source='builtin' OR (source='community' AND is_hidden=0)")}
+    for r in db.execute("SELECT f.food_id, f.food_name, u.name FROM food_items f JOIN users u ON u.user_id=f.user_id"
+                        " WHERE f.source='custom' ORDER BY f.food_id").fetchall():
+        if _norm(r["food_name"]) not in ftaken:
+            ftaken.add(_norm(r["food_name"]))
+            db.execute("UPDATE food_items SET source='community', author_name=?, created_at=? WHERE food_id=?", (r["name"], _now().isoformat(), r["food_id"]))
+
+
 def init_db():
     if ON_VERCEL and not dbm.USE_PG:
         raise RuntimeError("Set DATABASE_URL (Postgres) in your Vercel project settings; SQLite can't persist on Vercel.")
@@ -129,7 +153,7 @@ def init_db():
             return {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
 
         # additive migrations: only ever add columns/tables, never remove or rewrite user data
-        for table, cols in (("users", NEW_USER_COLS), ("food_items", NEW_FOOD_COLS)):
+        for table, cols in (("users", NEW_USER_COLS), ("food_items", NEW_FOOD_COLS), ("exercises", NEW_EX_COLS)):
             have = columns(table)
             for col, ddl in cols:
                 if col not in have:
@@ -159,6 +183,7 @@ def init_db():
             vid = seed_data.VIDEOS.get(r["exercise_name"])  # exercises with no mapped video fall back to a YouTube search in the app
             if vid:
                 db.execute("UPDATE exercises SET video_id=? WHERE exercise_name=? AND user_id IS NULL", (vid, r["exercise_name"]))
+        _share_existing_customs(db)
         # everyone gets the default routines once (existing routines are never touched or removed)
         for u in db.execute("SELECT user_id FROM users WHERE starter_v=0").fetchall():
             add_starter_routines(db, u["user_id"])
@@ -534,6 +559,8 @@ def delete_me():
     # shared foods that other people have logged stay available (without your name); everything else of yours is deleted
     db.execute("UPDATE food_items SET user_id=NULL, author_name='Former member' WHERE user_id=? AND source='community'"
                " AND EXISTS (SELECT 1 FROM food_logs fl WHERE fl.food_id=food_items.food_id AND fl.user_id<>?)", (uid, uid))
+    # shared exercises stay in the library (without your name) because other people's routines and logs may use them
+    db.execute("UPDATE exercises SET user_id=NULL, author_name='Former member' WHERE user_id=? AND shared=1", (uid,))
     db.execute("DELETE FROM users WHERE user_id=?", (uid,))
     db.commit()
     return jsonify(ok=True)
@@ -546,18 +573,18 @@ def list_exercises():
     q = (request.args.get("q") or "").strip()
     muscle = (request.args.get("muscle") or "").strip()
     equip = (request.args.get("equipment") or "").strip()
-    sql = "SELECT * FROM exercises WHERE (user_id IS NULL OR user_id=?)"
+    sql = "SELECT e.*, CASE WHEN e.shared=1 THEN COALESCE(u.name, e.author_name) END AS author FROM exercises e LEFT JOIN users u ON u.user_id=e.user_id WHERE (e.user_id IS NULL OR e.shared=1 OR e.user_id=?)"
     args = [g.user["user_id"]]
     if q:
-        sql += " AND exercise_name LIKE ?"
-        args.append(f"%{q}%")
+        sql += " AND (e.exercise_name LIKE ? OR (e.shared=1 AND COALESCE(u.name, e.author_name, '') LIKE ?))"
+        args += [f"%{q}%", f"%{q}%"]
     if muscle:
-        sql += " AND muscle_group=?"
+        sql += " AND e.muscle_group=?"
         args.append(muscle)
     if equip:
-        sql += " AND equipment=?"
+        sql += " AND e.equipment=?"
         args.append(equip)
-    sql += " ORDER BY muscle_group, exercise_name"
+    sql += " ORDER BY e.muscle_group, e.exercise_name"
     db = get_db()
     data = rows(db.execute(sql, args))
     meta = {
@@ -567,25 +594,44 @@ def list_exercises():
     return jsonify(items=data, **meta)
 
 
+EX_PER_DAY, EX_TOTAL = 5, 50
+
+
 @app.post("/api/exercises")
 @login_required
 def add_exercise():
+    """Custom exercises are shared with everyone. Names are unique across the whole library, so there is only ever one 'Cable Fly'."""
     d = request.get_json(silent=True) or {}
-    name = (d.get("exercise_name") or "").strip()
+    name = " ".join((d.get("exercise_name") or "").split())
     muscle = (d.get("muscle_group") or "").strip()
     equip = (d.get("equipment") or "").strip()
     if not (name and muscle and equip):
         return err("Name, muscle group and equipment are required.")
-    db = get_db()
+    if not 2 <= len(name) <= 60 or len(muscle) > 30 or len(equip) > 30:
+        return err("Keep the exercise name between 2 and 60 characters.")
+    if any(x in name.lower() for x in ("http", "www.", ".com", "@")):
+        return err("Exercise names can't contain links or email addresses.")
+    db, uid = get_db(), g.user["user_id"]
+    dup = db.execute(
+        "SELECT e.exercise_id, e.exercise_name, COALESCE(u.name, e.author_name) AS author FROM exercises e LEFT JOIN users u ON u.user_id=e.user_id"
+        " WHERE LOWER(e.exercise_name)=? AND (e.user_id IS NULL OR e.shared=1 OR e.user_id=?)", (name.lower(), uid)).fetchone()
+    if dup:
+        who = f" (added by {dup['author']})" if dup["author"] else ""
+        return jsonify(error=f"'{dup['exercise_name']}' already exists{who}. Search for it and use that one.", exercise_id=dup["exercise_id"]), 409
+    since = (_now() - timedelta(hours=24)).isoformat()
+    if db.execute("SELECT COUNT(*) FROM exercises WHERE user_id=? AND shared=1 AND created_at>=?", (uid, since)).fetchone()[0] >= EX_PER_DAY:
+        return err(f"You can add up to {EX_PER_DAY} new exercises per day. Try again tomorrow.", 429)
+    if db.execute("SELECT COUNT(*) FROM exercises WHERE user_id=? AND shared=1", (uid,)).fetchone()[0] >= EX_TOTAL:
+        return err(f"You've reached the limit of {EX_TOTAL} custom exercises.", 429)
     try:
         cur = db.execute(
-            "INSERT INTO exercises (exercise_name, muscle_group, equipment, user_id) VALUES (?,?,?,?)",
-            (name, muscle, equip, g.user["user_id"]),
+            "INSERT INTO exercises (exercise_name, muscle_group, equipment, user_id, shared, author_name, created_at) VALUES (?,?,?,?,1,?,?)",
+            (name, muscle, equip, uid, g.user["name"], _now().isoformat()),
         )
     except dbm.IntegrityError:
-        return err("You already have an exercise with that name.", 409)
+        return err("That exercise already exists.", 409)
     db.commit()
-    return jsonify(exercise_id=cur.lastrowid, exercise_name=name, muscle_group=muscle, equipment=equip), 201
+    return jsonify(exercise_id=cur.lastrowid, exercise_name=name, muscle_group=muscle, equipment=equip, shared=1, author=g.user["name"]), 201
 
 
 # --------------------------------------------------------------------------- routines
@@ -601,7 +647,7 @@ def _save_routine_exercises(db, rid, exercises):
     db.execute("DELETE FROM routine_exercises WHERE routine_id=?", (rid,))
     for pos, ex in enumerate(exercises or []):
         eid = ex.get("exercise_id")
-        if not db.execute("SELECT 1 FROM exercises WHERE exercise_id=? AND (user_id IS NULL OR user_id=?)",
+        if not db.execute("SELECT 1 FROM exercises WHERE exercise_id=? AND (user_id IS NULL OR shared=1 OR user_id=?)",
                           (eid, g.user["user_id"])).fetchone():
             continue
         ts = int(num(ex.get("target_sets", 3), 1, 20) or 3)
@@ -686,7 +732,7 @@ def _validate_sets(db, sets):
         weight = num(s.get("weight", 0), 0, 2000)
         if reps is None or weight is None:
             continue  # skip blank / invalid rows (e.g. unfilled template rows)
-        if not db.execute("SELECT 1 FROM exercises WHERE exercise_id=? AND (user_id IS NULL OR user_id=?)",
+        if not db.execute("SELECT 1 FROM exercises WHERE exercise_id=? AND (user_id IS NULL OR shared=1 OR user_id=?)",
                           (eid, g.user["user_id"])).fetchone():
             return None
         counters[eid] = counters.get(eid, 0) + 1
@@ -809,7 +855,7 @@ def epley(weight, reps):
 def exercise_progress(eid):
     """Per-session max weight, volume, and estimated 1RM for one exercise, plus personal records."""
     db = get_db()
-    ex = db.execute("SELECT * FROM exercises WHERE exercise_id=? AND (user_id IS NULL OR user_id=?)",
+    ex = db.execute("SELECT * FROM exercises WHERE exercise_id=? AND (user_id IS NULL OR shared=1 OR user_id=?)",
                     (eid, g.user["user_id"])).fetchone()
     if not ex:
         return err("Exercise not found.", 404)
@@ -888,10 +934,10 @@ def _check_can_share(db, uid, f, exclude_id=None):
     dup = db.execute(
         "SELECT f.food_id, COALESCE(u.name, f.author_name, 'Former member') AS author FROM food_items f"
         " LEFT JOIN users u ON u.user_id=f.user_id"
-        " WHERE (f.source='builtin' OR (f.source='community' AND f.is_hidden=0)) AND LOWER(f.food_name)=? AND LOWER(f.serving_description)=?"
-        " AND f.food_id<>?", (f["name"].lower(), f["serving"].lower(), exclude_id or -1)).fetchone()
+        " WHERE (f.source='builtin' OR (f.source='community' AND f.is_hidden=0)) AND LOWER(f.food_name)=?"
+        " AND f.food_id<>?", (" ".join(f["name"].lower().split()), exclude_id or -1)).fetchone()
     if dup:
-        return f"'{f['name']}' ({f['serving']}) already exists in the shared list (added by {dup['author']}). Search for it instead.", 409
+        return f"'{f['name']}' already exists in the food list (added by {dup['author']}). Search for it and change the servings instead of adding it again.", 409
     return None
 
 
@@ -933,15 +979,14 @@ def search_foods():
 @login_required
 def add_food():
     d = request.get_json(silent=True) or {}
-    share = d.get("share") in (True, 1, "1", "true")
+    share = True  # every food someone adds goes into the shared list, one entry per name
     f, msg = _food_fields(d, share)
     if msg:
         return err(msg)
     db, uid = get_db(), g.user["user_id"]
-    if share:
-        problem = _check_can_share(db, uid, f)
-        if problem:
-            return err(*problem)
+    problem = _check_can_share(db, uid, f)
+    if problem:
+        return err(*problem)
     cur = db.execute(
         "INSERT INTO food_items (food_name, cuisine, serving_description, calories, protein, carbohydrates, fats, user_id,"
         " source, author_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -970,15 +1015,6 @@ def share_food(fid):
                (g.user["name"], _now().isoformat(), fid))
     db.commit()
     return jsonify(_food_row(db, fid, uid))
-
-
-@app.post("/api/foods/<int:fid>/unshare")
-@login_required
-def unshare_food(fid):
-    db = get_db()
-    cur = db.execute("UPDATE food_items SET source='custom' WHERE food_id=? AND user_id=? AND source='community'", (fid, g.user["user_id"]))
-    db.commit()
-    return jsonify(ok=True) if cur.rowcount else err("Shared food not found.", 404)
 
 
 @app.post("/api/foods/<int:fid>/report")

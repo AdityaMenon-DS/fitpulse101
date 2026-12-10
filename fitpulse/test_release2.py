@@ -147,9 +147,10 @@ class Release2(unittest.TestCase):
         self.assertEqual(call(b, "post", "/api/foods", {**food, "food_name": "dry oats", "serving_description": "40 G"}).status_code, 409)
         self.assertEqual(call(b, "post", "/api/foods", {**food, "food_name": "Buy at www.x.com"}).status_code, 400)
         self.assertEqual(call(b, "post", "/api/foods", {**food, "food_name": "Fake", "calories": 10}).status_code, 400)  # macros > calories
-        # private foods stay private
-        priv = call(a, "post", "/api/foods", {**food, "food_name": "My Secret Shake", "share": False}).json
-        self.assertFalse(any(x["food_id"] == priv["food_id"] for x in call(b, "get", "/api/foods?q=Secret").json["items"]))
+        # every food is shared, even without asking; the same NAME can't be added twice, whatever the serving
+        auto = call(a, "post", "/api/foods", {**food, "food_name": "My Shake", "share": False}).json
+        self.assertTrue(any(x["food_id"] == auto["food_id"] for x in call(b, "get", "/api/foods?q=My Shake").json["items"]))
+        self.assertEqual(call(b, "post", "/api/foods", {**food, "food_name": "  my   SHAKE ", "serving_description": "1 bottle"}).status_code, 409)
         # others can log it; deleting the author's account keeps it for them, without the name
         call(b, "post", "/api/food-logs", {"food_id": fid, "meal_type": "breakfast", "servings": 1})
         call(a, "delete", "/api/me")
@@ -173,13 +174,35 @@ class Release2(unittest.TestCase):
         other = make_user("Other")
         self.assertFalse(any(x["food_id"] == codes[0] for x in call(other, "get", "/api/foods?q=Spam food 0").json["items"]))
         self.assertEqual(call(a, "post", f"/api/foods/{codes[0]}/report", {}).status_code, 404)  # can't report your own
-        # sharing a private food later, and un-sharing
-        priv = call(a, "post", "/api/foods", {"food_name": "Later share", "serving_description": "1", "calories": 50}).json
-        self.assertEqual(priv["source"], "custom")
-        self.assertEqual(call(a, "post", f"/api/foods/{priv['food_id']}/share").status_code, 429)  # 5 shared already today
         call(a, "delete", f"/api/foods/{codes[1]}")  # the limit counts live shared foods, so deleting frees a slot
-        self.assertEqual(call(a, "post", f"/api/foods/{priv['food_id']}/share").status_code, 200)
-        self.assertEqual(call(a, "post", f"/api/foods/{priv['food_id']}/unshare").status_code, 200)
+        self.assertEqual(call(a, "post", "/api/foods", {"food_name": "Later food", "serving_description": "1", "calories": 50}).status_code, 201)
+
+    def test_shared_unique_exercises(self):
+        a, b = make_user("Aditya"), make_user("Bella")
+        ex = {"exercise_name": "Cable Fly Low", "muscle_group": "Chest", "equipment": "Cable"}
+        r = call(a, "post", "/api/exercises", ex)
+        self.assertEqual(r.status_code, 201, r.json)
+        # everyone sees it, searchable by name or by the author's name
+        hit = [x for x in call(b, "get", "/api/exercises?q=cable fly low").json["items"] if x["exercise_name"] == "Cable Fly Low"]
+        self.assertEqual([x["author"] for x in hit], ["Aditya"])
+        self.assertTrue(any(x["exercise_name"] == "Cable Fly Low" for x in call(b, "get", "/api/exercises?q=Aditya").json["items"]))
+        # one entry per name (any case/spacing), also against built-ins
+        dup = call(b, "post", "/api/exercises", {**ex, "exercise_name": "  cable   FLY low"})
+        self.assertEqual(dup.status_code, 409)
+        self.assertEqual(dup.json["exercise_id"], r.json["exercise_id"])
+        self.assertEqual(call(b, "post", "/api/exercises", {**ex, "exercise_name": "deadlift"}).status_code, 409)
+        self.assertEqual(call(b, "post", "/api/exercises", {**ex, "exercise_name": "visit www.x.com"}).status_code, 400)
+        # others can use it in a routine; deleting the author keeps it for them
+        rid = call(b, "post", "/api/routines", {"routine_name": "Mine", "exercises": [{"exercise_id": r.json["exercise_id"], "target_sets": 3, "target_reps": 10}]})
+        self.assertEqual(rid.status_code, 201, rid.json)
+        call(a, "delete", "/api/me")
+        left = [x for x in call(b, "get", "/api/exercises?q=cable fly low").json["items"] if x["exercise_name"] == "Cable Fly Low"]
+        self.assertEqual(left[0]["author"], "Former member")
+        # daily limit
+        c = make_user("Spammer2")
+        for i in range(5):
+            self.assertEqual(call(c, "post", "/api/exercises", {**ex, "exercise_name": f"Spam move {i}"}).status_code, 201)
+        self.assertEqual(call(c, "post", "/api/exercises", {**ex, "exercise_name": "Spam move 6"}).status_code, 429)
 
     def test_password_recovery(self):
         u = make_user()
@@ -239,7 +262,7 @@ class Migration(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr[-600:])
         c = sqlite3.connect(path)
         self.assertEqual(c.execute("SELECT name FROM users").fetchall(), [("Old User",)])
-        self.assertEqual(c.execute("SELECT food_name, source FROM food_items WHERE food_id=1").fetchone(), ("Dry oats", "custom"))  # stays private
+        self.assertEqual(c.execute("SELECT food_name, source FROM food_items WHERE food_id=1").fetchone(), ("Dry oats", "community"))  # old private custom foods are now shared (names were unique)
         self.assertEqual(c.execute("SELECT source FROM food_items WHERE food_id=2").fetchone(), ("builtin",))
         self.assertEqual(c.execute("SELECT meal_type, servings FROM food_logs").fetchall(), [("dinner", 2.0)])
         self.assertEqual(c.execute("SELECT COUNT(*) FROM workout_sessions").fetchone()[0], 1)

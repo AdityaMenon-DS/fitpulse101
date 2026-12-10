@@ -134,3 +134,7 @@ Issues and pull requests are welcome. Please keep the app free of ads and tracki
 3. Copy the **Client ID** and add it in Vercel → *Settings → Environment Variables* as `GOOGLE_CLIENT_ID`, then redeploy.
 
 The "Continue with Google" button appears automatically once `GOOGLE_CLIENT_ID` is set. The server checks every Google token itself (right app, verified email, not expired). A Google sign-in with an email that already has a FitPulse account signs into that same account, so no data is duplicated.
+
+## Shared library (release 3)
+
+Custom **exercises** and **foods** are shared with every member: anyone can search them (by name or by the name of whoever added them) and each name exists only once, so there is never a pile of duplicates. Limits: 5 new items a day per person, link/spam checks, and shared foods can be reported (3 reports hide a food). When someone deletes their account, the foods and exercises they shared stay for the people who use them, shown as "Former member". Foods and exercises that members had saved privately before this release are shared automatically unless the name is already taken (those stay private).

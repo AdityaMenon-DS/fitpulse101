@@ -145,3 +145,50 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .authcard > .card, .banner, .grid > .banner, .main > .banner { animation: spin 7s linear infinite, rise .7s var(--ease) backwards; }
 @media (max-width: 760px) { .card, .todo, .banner, .product, .exblock { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); } }
 .stat + .bar, .stat ~ .bar { margin-top: 10px; }
+
+/* phone: never let anything make the page wider than the screen (that is what forces pinch-zooming) */
+html, body { max-width: 100%; overflow-x: hidden; }
+body::before, body::after { max-width: 100vw; }
+.shell { grid-template-columns: 230px minmax(0, 1fr); }
+.main, .authgrid > *, .grid > *, .card, .row > .grow { min-width: 0; }
+img, svg, video, iframe, canvas.chart { max-width: 100%; }
+.card, .exblock { overflow-wrap: anywhere; }
+@media (max-width: 860px) { .authgrid { grid-template-columns: minmax(0, 1fr); } .authhero .hero { font-size: clamp(3rem, 16vw, 5rem); } }
+@media (max-width: 760px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .sets { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .sets input { min-width: 64px; }
+  .searchresults, .list, .tabs { max-width: 100%; }
+  .marquee { max-width: 100%; }
+}
+
+/* charts */
+.chart.pretty .glow { filter: drop-shadow(0 0 6px currentColor); }
+.chart.pretty .draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.4s var(--ease) .1s forwards; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+.chart.pretty .area { animation: fadein 1.2s ease .3s backwards; }
+@keyframes fadein { from { opacity: 0; } }
+.chart.pretty .pulse { transform-box: fill-box; transform-origin: center; animation: pulse 2s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(1.7); opacity: 0; } }
+.chart.pretty .dotp { opacity: .85; transition: r .2s; } .chart.pretty .dotp:hover { r: 6; }
+.chart.pretty .bar-rect { transform-box: fill-box; transform-origin: bottom; animation: grow .8s var(--ease) backwards; transition: filter .2s; }
+.chart.pretty .bar-rect:hover { filter: brightness(1.25) drop-shadow(0 0 8px rgba(198,255,61,.4)); }
+@keyframes grow { from { transform: scaleY(0); } }
+.chart .val { fill: var(--text); font-weight: 600; font-size: 11px; }
+.chart .tgt { fill: #ffa94d; font-size: 10.5px; }
+.chart text { font-size: 11px; }
+.donuts { display: flex; flex-wrap: wrap; gap: 18px 28px; align-items: center; justify-content: space-around; margin: 6px 0 14px; }
+.donut { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.donutsvg { width: var(--size, 170px); max-width: 100%; }
+.donutsvg svg { width: 100%; height: auto; display: block; filter: drop-shadow(0 6px 22px rgba(0,0,0,.35)); }
+.donutsvg .arc { animation: arcin .9s var(--ease) backwards; transition: stroke-width .2s; } .donutsvg .arc:hover { stroke-width: 24; }
+@keyframes arcin { from { opacity: 0; stroke-width: 6; } }
+.donutsvg .dtop { fill: var(--text); font-size: 25px; font-weight: 700; font-family: var(--display); letter-spacing: -.02em; }
+.donutsvg .dbot { fill: var(--muted); font-size: 10.5px; }
+.dlegend { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; width: 100%; min-width: 150px; font-size: .88rem; }
+.dlegend li { display: flex; align-items: center; gap: 8px; }
+.dlegend .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.dlegend b small { color: var(--muted); font-weight: 400; }
+/* iOS Safari zooms into any field smaller than 16px when you tap it and doesn't zoom back out: keep fields at 16px on phones */
+@media (max-width: 900px) { input, select, textarea { font-size: 16px !important; } input[type=checkbox], input[type=radio] { font-size: inherit !important; } }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }

@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS exercises (
     equipment      TEXT NOT NULL,
     video_id       TEXT,                     -- YouTube demo video id (built-in exercises)
     user_id        INTEGER REFERENCES users(user_id) ON DELETE CASCADE, -- NULL = built-in
+    shared         INTEGER NOT NULL DEFAULT 0,   -- 1 = custom exercise visible to everyone
+    author_name    TEXT,
+    created_at     TEXT,
     UNIQUE (exercise_name, user_id)
 );
 
