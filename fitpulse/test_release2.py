@@ -177,6 +177,25 @@ class Release2(unittest.TestCase):
         call(a, "delete", f"/api/foods/{codes[1]}")  # the limit counts live shared foods, so deleting frees a slot
         self.assertEqual(call(a, "post", "/api/foods", {"food_name": "Later food", "serving_description": "1", "calories": 50}).status_code, 201)
 
+    def test_caffeine(self):
+        a, b = make_user("Aditya"), make_user("Bella")
+        r = call(a, "get", "/api/caffeine").json
+        self.assertEqual((r["total_mg"], r["limit_mg"]), (0, 400))
+        self.assertTrue(len(r["presets"]) >= 6)
+        e = call(a, "post", "/api/caffeine", {"amount_mg": 95, "source": "Brewed coffee"})
+        self.assertEqual(e.status_code, 201)
+        call(a, "post", "/api/caffeine", {"amount_mg": 200, "source": "Pre-workout"})
+        self.assertEqual(call(a, "post", "/api/caffeine", {"amount_mg": 5000}).status_code, 400)
+        self.assertEqual(call(a, "get", "/api/caffeine").json["total_mg"], 295)
+        self.assertEqual(call(a, "get", "/api/today").json["caffeine"], {"total_mg": 295, "limit_mg": 400})
+        self.assertEqual(call(b, "get", "/api/caffeine").json["total_mg"], 0)               # private
+        self.assertEqual(call(b, "delete", f"/api/caffeine/{e.json['caffeine_id']}").status_code, 404)
+        self.assertEqual(call(a, "delete", f"/api/caffeine/{e.json['caffeine_id']}").status_code, 200)
+        me = call(a, "get", "/api/me").json
+        self.assertEqual(call(a, "put", "/api/me", {**me, "caffeine_limit_mg": 300}).json["caffeine_limit_mg"], 300)
+        self.assertEqual(call(a, "put", "/api/me", {**me, "caffeine_limit_mg": 5000}).status_code, 400)
+        self.assertEqual(len(call(a, "get", "/api/me/export").json["caffeine_logs"]), 1)
+
     def test_edit_own_food(self):
         a, b = make_user("Aditya"), make_user("Bella")
         food = {"food_name": "Edit Me", "serving_description": "1 bowl", "calories": 200, "protein": 10, "carbohydrates": 20, "fats": 8}

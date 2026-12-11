@@ -1,6 +1,6 @@
 /* FitPulse service worker: app shell cached for fast, installable launches.
    User data (/api) is NEVER cached; logging needs a connection. */
-const VERSION = 'fitpulse-v4';
+const VERSION = 'fitpulse-v5';
 const SHELL = ['/', '/style.css', '/theme.css', '/fx.js', '/app.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

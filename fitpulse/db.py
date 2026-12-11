@@ -29,7 +29,7 @@ else:
 PKS = {
     "users": "user_id", "exercises": "exercise_id", "routines": "routine_id", "routine_exercises": "id",
     "workout_sessions": "session_id", "workout_sets": "set_id", "food_items": "food_id",
-    "food_logs": "log_id", "sleep_logs": "sleep_id", "weight_logs": "weight_id", "water_logs": "water_id",
+    "food_logs": "log_id", "sleep_logs": "sleep_id", "weight_logs": "weight_id", "water_logs": "water_id", "caffeine_logs": "caffeine_id",
     "creatine_logs": "creatine_id", "food_reports": "report_id",
 }
 _INSERT = re.compile(r"^\s*INSERT\s+INTO\s+(\w+)", re.I)

@@ -69,6 +69,7 @@ NEW_USER_COLS = [  # columns added after the first release; added to existing da
     ("creatine_opt", "INTEGER NOT NULL DEFAULT 0"), ("creatine_dose_g", "REAL"), ("water_target_ml", "INTEGER"),
     ("recovery_hash", "TEXT"), ("reset_fail", "INTEGER NOT NULL DEFAULT 0"), ("reset_locked_until", "TEXT"),
     ("token_version", "INTEGER NOT NULL DEFAULT 0"), ("starter_v", "INTEGER NOT NULL DEFAULT 0"),
+    ("caffeine_limit_mg", "INTEGER"),
 ]
 NEW_FOOD_COLS = [  # community foods (release 2)
     ("source", "TEXT NOT NULL DEFAULT 'builtin'"),  # builtin | custom (private) | community (shared)
@@ -167,6 +168,13 @@ def init_db():
                 db.executescript(dbm.pg_schema(v2))
         else:
             db.executescript(v2)
+        with open(os.path.join(BASE_DIR, "schema_v3.sql")) as f:
+            v3 = f.read()
+        if dbm.USE_PG:
+            if db.execute("SELECT to_regclass('public.caffeine_logs') AS t").fetchone()["t"] is None:
+                db.executescript(dbm.pg_schema(v3))
+        else:
+            db.executescript(v3)
         _migrate_meals(db)
         if db.execute("SELECT COUNT(*) FROM exercises WHERE user_id IS NULL").fetchone()[0] == 0:
             db.executemany(
@@ -250,7 +258,7 @@ def public_user(u):
         "activity": u["activity"], "diet_goal": u["diet_goal"],
         "protein_target": u["protein_target"], "carb_target": u["carb_target"], "fat_target": u["fat_target"],
         "creatine_opt": bool(u["creatine_opt"]), "creatine_dose_g": u["creatine_dose_g"],
-        "water_target_ml": u["water_target_ml"], "has_recovery_code": bool(u["recovery_hash"]),
+        "water_target_ml": u["water_target_ml"], "caffeine_limit_mg": caffeine_limit(u), "has_recovery_code": bool(u["recovery_hash"]),
     }
 
 
@@ -438,6 +446,7 @@ def update_me():
     try:
         dose = opt("creatine_dose_g", 1, 10)
         water_t = opt("water_target_ml", 500, 8000, True)
+        caf_t = opt("caffeine_limit_mg", 50, 800, True)
     except ValueError as e:
         return err(str(e))
     creatine_opt = 1 if d.get("creatine_opt", bool(u["creatine_opt"])) in (True, 1, "1", "true") else 0
@@ -451,9 +460,9 @@ def update_me():
     db.execute(
         "UPDATE users SET name=?, calorie_target=?, sleep_target_h=?, weekly_goal=?, weight_unit=?,"
         " sex=?, age=?, height_cm=?, weight_kg=?, activity=?, diet_goal=?, protein_target=?, carb_target=?, fat_target=?,"
-        " creatine_opt=?, creatine_dose_g=?, water_target_ml=? WHERE user_id=?",
+        " creatine_opt=?, creatine_dose_g=?, water_target_ml=?, caffeine_limit_mg=? WHERE user_id=?",
         (name, int(target), sleep_t, int(goal), unit, sex, age, height, weight, activity, diet_goal, p_t, c_t, f_t,
-         creatine_opt, dose, water_t, u["user_id"]),
+         creatine_opt, dose, water_t, caf_t, u["user_id"]),
     )
     db.commit()
     return jsonify(public_user(db.execute("SELECT * FROM users WHERE user_id=?", (u["user_id"],)).fetchone()))
@@ -549,6 +558,7 @@ def export_data():
     out["custom_foods"] = rows(db.execute("SELECT * FROM food_items WHERE user_id=?", (uid,)))
     out["weight_logs"] = rows(db.execute("SELECT * FROM weight_logs WHERE user_id=?", (uid,)))
     out["water_logs"] = rows(db.execute("SELECT * FROM water_logs WHERE user_id=?", (uid,)))
+    out["caffeine_logs"] = rows(db.execute("SELECT * FROM caffeine_logs WHERE user_id=?", (uid,)))
     out["creatine_logs"] = rows(db.execute("SELECT * FROM creatine_logs WHERE user_id=?", (uid,)))
     out["custom_exercises"] = rows(db.execute("SELECT * FROM exercises WHERE user_id=?", (uid,)))
     out["sleep_logs"] = rows(db.execute("SELECT * FROM sleep_logs WHERE user_id=?", (uid,)))
@@ -1471,6 +1481,56 @@ def del_water(wid):
     return jsonify(ok=True) if cur.rowcount else err("Entry not found.", 404)
 
 
+CAFFEINE_DEFAULT_LIMIT_MG = 400   # the usual guideline for healthy adults
+CAFFEINE_PRESETS = [   # typical amounts; real products vary, so the person can always type their own number
+    {"name": "Espresso shot", "detail": "30 ml", "mg": 63}, {"name": "Brewed coffee", "detail": "240 ml cup", "mg": 95},
+    {"name": "Instant coffee", "detail": "240 ml cup", "mg": 62}, {"name": "Black tea", "detail": "240 ml cup", "mg": 47},
+    {"name": "Green tea", "detail": "240 ml cup", "mg": 28}, {"name": "Cola", "detail": "330 ml can", "mg": 34},
+    {"name": "Energy drink", "detail": "250 ml can", "mg": 80}, {"name": "Pre-workout", "detail": "1 scoop (check the label)", "mg": 200},
+]
+
+
+def caffeine_limit(u):
+    return u["caffeine_limit_mg"] or CAFFEINE_DEFAULT_LIMIT_MG
+
+
+@app.get("/api/caffeine")
+@login_required
+def get_caffeine():
+    day = _day_arg()
+    if day is None:
+        return err("Invalid date.")
+    ents = rows(get_db().execute("SELECT caffeine_id, amount_mg, source FROM caffeine_logs WHERE user_id=? AND log_date=? ORDER BY caffeine_id",
+                                 (g.user["user_id"], day.isoformat())))
+    return jsonify(date=day.isoformat(), entries=ents, total_mg=sum(e["amount_mg"] for e in ents),
+                   limit_mg=caffeine_limit(g.user), presets=CAFFEINE_PRESETS)
+
+
+@app.post("/api/caffeine")
+@login_required
+def add_caffeine():
+    d = request.get_json(silent=True) or {}
+    day = parse_date(d.get("log_date"), date.today())
+    mg = num(d.get("amount_mg"), 1, 1000)
+    source = " ".join(str(d.get("source") or "").split())[:40] or "Caffeine"
+    if day is None or mg is None:
+        return err("Enter an amount between 1 and 1000 mg.")
+    db = get_db()
+    cur = db.execute("INSERT INTO caffeine_logs (user_id, log_date, amount_mg, source, logged_at) VALUES (?,?,?,?,?)",
+                     (g.user["user_id"], day.isoformat(), int(mg), source, _now().isoformat()))
+    db.commit()
+    return jsonify(caffeine_id=cur.lastrowid), 201
+
+
+@app.delete("/api/caffeine/<int:cid>")
+@login_required
+def del_caffeine(cid):
+    db = get_db()
+    cur = db.execute("DELETE FROM caffeine_logs WHERE caffeine_id=? AND user_id=?", (cid, g.user["user_id"]))
+    db.commit()
+    return jsonify(ok=True) if cur.rowcount else err("Entry not found.", 404)
+
+
 @app.post("/api/creatine")
 @login_required
 def log_creatine():
@@ -1568,12 +1628,14 @@ def today_summary():
     db, uid = get_db(), g.user["user_id"]
     day = (parse_date(request.args.get("date"), date.today()) or date.today()).isoformat()
     water = db.execute("SELECT COALESCE(SUM(amount_ml),0) AS t FROM water_logs WHERE user_id=? AND log_date=?", (uid, day)).fetchone()["t"]
+    caffeine = db.execute("SELECT COALESCE(SUM(amount_mg),0) AS t FROM caffeine_logs WHERE user_id=? AND log_date=?", (uid, day)).fetchone()["t"]
     creatine = db.execute("SELECT 1 FROM creatine_logs WHERE user_id=? AND log_date=?", (uid, day)).fetchone()
     wlog = db.execute("SELECT weight_kg FROM weight_logs WHERE user_id=? AND log_date=?", (uid, day)).fetchone()
     meals = [r[0] for r in db.execute("SELECT DISTINCT meal_type FROM food_logs WHERE user_id=? AND log_date=?", (uid, day))]
     sess = db.execute("SELECT COUNT(*) FROM workout_sessions WHERE user_id=? AND session_date=?", (uid, day)).fetchone()[0]
     sleep = db.execute("SELECT 1 FROM sleep_logs WHERE user_id=? AND sleep_date=?", (uid, day)).fetchone()
     return jsonify(date=day, water={"total_ml": int(water), "target_ml": water_target(g.user)},
+                   caffeine={"total_mg": int(caffeine), "limit_mg": caffeine_limit(g.user)},
                    creatine={"opt_in": bool(g.user["creatine_opt"]), "dose_g": g.user["creatine_dose_g"] or CREATINE_DEFAULT_G,
                              "taken": bool(creatine)},
                    weight={"today_kg": wlog["weight_kg"] if wlog else None, "profile_kg": g.user["weight_kg"]},

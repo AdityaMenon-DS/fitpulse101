@@ -96,6 +96,7 @@ schema.sql      Database schema
 seed_data.py    Exercises, demo video IDs, 143-food catalogue, partner concept items
 test_api.py     API tests
 schema_v2.sql   Release 2 tables (additive)
+schema_v3.sql   Caffeine table (additive)
 api/index.py    Vercel serverless entry point
 vercel.json     Vercel routing
 public/

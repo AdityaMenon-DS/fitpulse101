@@ -13,7 +13,7 @@
     document.body.insertBefore(c, document.body.firstChild);
     var ctx = c.getContext('2d'), w = 0, h = 0, dpr = Math.min(window.devicePixelRatio || 1, 2);
     var N = Math.round(Math.min(70, Math.max(24, (innerWidth * innerHeight) / 22000)));
-    var mouse = { x: -999, y: -999 }, P = [], raf = 0, colors = ['198,255,61', '92,184,255', '170,120,255'];
+    var mouse = { x: -999, y: -999 }, P = [], raf = 0, colors = ['62,230,176', '90,169,255', '129,140,248'];
     function size() { w = c.width = innerWidth * dpr; h = c.height = innerHeight * dpr; c.style.width = innerWidth + 'px'; c.style.height = innerHeight + 'px'; }
     function make() { P = []; for (var i = 0; i < N; i++) P.push({ x: Math.random() * w, y: Math.random() * h, vx: (Math.random() - .5) * .25 * dpr, vy: (Math.random() - .5) * .25 * dpr, r: (Math.random() * 1.4 + .6) * dpr, c: colors[i % 3] }); }
     function frame() {
@@ -70,7 +70,7 @@
     var c = document.createElement('canvas'); c.className = 'fx-confetti'; c.setAttribute('aria-hidden', 'true');
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
     c.width = innerWidth * dpr; c.height = innerHeight * dpr; document.body.appendChild(c);
-    var ctx = c.getContext('2d'), cols = ['#c6ff3d', '#5cb8ff', '#ff7a9c', '#ffa94d', '#b48cff', '#ffffff'], bits = [], i;
+    var ctx = c.getContext('2d'), cols = ['#3ee6b0', '#5aa9ff', '#f4727f', '#f6b94a', '#a78bfa', '#ffffff'], bits = [], i;
     for (i = 0; i < 110; i++) {
       var a = -Math.PI / 2 + (Math.random() - .5) * 1.6, v = (Math.random() * 11 + 7) * dpr;
       bits.push({ x: c.width / 2, y: c.height * .72, vx: Math.cos(a) * v, vy: Math.sin(a) * v, s: (Math.random() * 6 + 4) * dpr, rot: Math.random() * 6, vr: (Math.random() - .5) * .4, col: cols[i % cols.length] });

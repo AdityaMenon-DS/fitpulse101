@@ -34,8 +34,33 @@ async function api(path, { method = 'GET', body } = {}) {
 function logout() { state.token = null; state.user = null; localStorage.removeItem('fp_token'); }
 
 /* ------------------------------------------------------------------ charts (plain SVG, no dependency) */
+
+/* ------------------------------------------------------------------ icons (inline SVG, replaces emojis) */
+const ICONS = {
+  dashboard: '<rect x="3" y="3" width="8" height="10" rx="2"/><rect x="13" y="3" width="8" height="6" rx="2"/><rect x="13" y="11" width="8" height="10" rx="2"/><rect x="3" y="15" width="8" height="6" rx="2"/>',
+  dumbbell: '<path d="M6.5 6.5v11M17.5 6.5v11M3 9.5v5M21 9.5v5M6.5 12h11"/>',
+  utensils: '<path d="M7 3v7M4 3v4.5a3 3 0 0 0 6 0V3M7 10.5V21M17 3c-2.2 1.6-3 4-3 7h3M17 3v18"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/>',
+  scale: '<rect x="3" y="4" width="18" height="16" rx="4"/><path d="M8 10a4.5 4.5 0 0 1 8 0M12 10l1.8-2"/>',
+  settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  droplet: '<path d="M12 3s6.5 6.2 6.5 11a6.5 6.5 0 0 1-13 0C5.5 9.2 12 3 12 3Z"/>',
+  coffee: '<path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V9Z"/><path d="M16 10.5h1.5a2.5 2.5 0 0 1 0 5H16M8 3.5v2M12 3.5v2"/>',
+  bolt: '<path d="M13 2 4.5 13.5H11L10 22l9-12h-6.5L13 2Z"/>',
+  trophy: '<path d="M8 4h8v5a4 4 0 0 1-8 0V4ZM8 6H5.5A1.5 1.5 0 0 0 4 7.5 3.5 3.5 0 0 0 7.5 11M16 6h2.5A1.5 1.5 0 0 1 20 7.5 3.5 3.5 0 0 1 16.5 11M12 13v4M8.5 20h7M9.5 17h5"/>',
+  note: '<path d="M6 3h8l4 4v14H6V3ZM14 3v4h4M9 12h6M9 16h6"/>',
+  check: '<path d="M5 12.5 10 17.5 19 7"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5L8 5.5Z" fill="currentColor"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  flame: '<path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.2 1 2 2 2.2C10.5 8.5 11 5.5 12 3Z"/>',
+};
+const Icon = {
+  props: { name: String },
+  setup(props) { return { paths: computed(() => ICONS[props.name] || '') }; },
+  template: `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="paths"></svg>`,
+};
+
 let chartSeq = 0;
-const C_BLUE = '#5cb8ff', C_ORANGE = '#ffa94d', C_PINK = '#ff7a9c', C_LIME = '#c6ff3d', C_VIOLET = '#a47bff', C_TEAL = '#5cf0c8';
+const C_BLUE = '#5aa9ff', C_ORANGE = '#f6b94a', C_PINK = '#f4727f', C_LIME = '#3ee6b0', C_VIOLET = '#a78bfa', C_TEAL = '#22d3ee';
 function macroSegments(t) {   // calories coming from protein / carbs / fats (4 / 4 / 9 kcal per gram)
   return [{ label: 'Protein', value: (t.protein || 0) * 4, color: C_BLUE }, { label: 'Carbs', value: (t.carbs || 0) * 4, color: C_ORANGE }, { label: 'Fats', value: (t.fats || 0) * 9, color: C_PINK }];
 }
@@ -52,7 +77,7 @@ function smoothPath(c) {   // smooth curve through the points that never oversho
 }
 
 const LineChart = {
-  props: { points: Array, unit: { type: String, default: '' }, color: { type: String, default: '#c6ff3d' }, label: String },
+  props: { points: Array, unit: { type: String, default: '' }, color: { type: String, default: '#3ee6b0' }, label: String },
   setup(props) {
     const W = 600, H = 230, P = { l: 44, r: 16, t: 22, b: 30 }, id = 'lc' + (++chartSeq);
     const geo = computed(() => {
@@ -89,7 +114,7 @@ const LineChart = {
 };
 
 const BarChart = {
-  props: { bars: Array, unit: { type: String, default: '' }, color: { type: String, default: '#5cb8ff' }, target: Number, label: String },
+  props: { bars: Array, unit: { type: String, default: '' }, color: { type: String, default: '#5aa9ff' }, target: Number, label: String },
   setup(props) {
     const W = 600, H = 220, P = { l: 40, r: 10, t: 22, b: 28 }, id = 'bc' + (++chartSeq);
     const geo = computed(() => {
@@ -114,7 +139,7 @@ const BarChart = {
       <text v-if="geo.labels && b.value" class="val" :x="b.x+geo.bw/2" :y="b.y-6" text-anchor="middle">{{ nf(Math.round(b.value*10)/10) }}</text>
       <text v-if="i % geo.step === 0" :x="b.x+geo.bw/2" :y="H-9" text-anchor="middle">{{ b.label }}</text>
     </g>
-    <g v-if="target"><line :x1="P.l" :x2="W-P.r" :y1="geo.y(target)" :y2="geo.y(target)" stroke="#ffa94d" stroke-dasharray="6 5" stroke-width="1.6"/><text class="tgt" :x="W-P.r" :y="geo.y(target)-5" text-anchor="end">target {{ nf(target) }}</text></g>
+    <g v-if="target"><line :x1="P.l" :x2="W-P.r" :y1="geo.y(target)" :y2="geo.y(target)" stroke="#f6b94a" stroke-dasharray="6 5" stroke-width="1.6"/><text class="tgt" :x="W-P.r" :y="geo.y(target)-5" text-anchor="end">target {{ nf(target) }}</text></g>
   </svg>`,
 };
 
@@ -249,7 +274,7 @@ const AuthView = {
    <div class="authhero">
     <div class="hero">Fit<b>Pulse</b></div>
     <p class="lead">Lift. Eat. Sleep. <em>Watch yourself get better</em>, one day at a time.</p>
-    <div class="pills"><span>🏋️ Workouts &amp; PRs</span><span>🥗 5-meal tracker</span><span>💧 Water &amp; creatine</span><span>😴 Sleep</span><span>⚖️ Body weight</span></div>
+    <div class="pills"><span><Icon name="dumbbell"/> Workouts &amp; PRs</span><span><Icon name="utensils"/> 5-meal tracker</span><span><Icon name="droplet"/> Water &amp; creatine</span><span><Icon name="moon"/> Sleep</span><span><Icon name="scale"/> Body weight</span></div>
     <div class="marquee" aria-hidden="true"><div><span>SQUAT</span><span>BENCH</span><span>DEADLIFT</span><span>PROTEIN</span><span>SLEEP</span><span>REPEAT</span><span>SQUAT</span><span>BENCH</span><span>DEADLIFT</span><span>PROTEIN</span><span>SLEEP</span><span>REPEAT</span></div></div>
    </div>
    <div class="authcard stack">
@@ -289,7 +314,7 @@ const DashboardView = {
     const t = ref(null);  // today's checklist
     async function loadToday() { try { t.value = await api('/today'); } catch (_) { /* checklist is optional */ } }
     onMounted(loadToday);
-    async function quickWater(ml) { const was = t.value && t.value.water.total_ml >= t.value.water.target_ml; await api('/water', { method: 'POST', body: { amount_ml: ml } }); await loadToday(); if (!was && t.value && t.value.water.total_ml >= t.value.water.target_ml) toast('Water goal reached 💧'); }
+    async function quickWater(ml) { const was = t.value && t.value.water.total_ml >= t.value.water.target_ml; await api('/water', { method: 'POST', body: { amount_ml: ml } }); await loadToday(); if (!was && t.value && t.value.water.total_ml >= t.value.water.target_ml) toast('Water goal reached'); }
     async function toggleCreatine() { await api('/creatine', { method: 'POST', body: { taken: !t.value.creatine.taken } }); await loadToday(); }
     const bodyWeight = computed(() => t.value && t.value.weight.profile_kg ? (state.user.weight_unit === 'lb' ? t.value.weight.profile_kg / KG_PER_LB : t.value.weight.profile_kg) : null);
     const calPct = computed(() => d.value ? Math.min(100, (d.value.nutrition.totals.calories / d.value.nutrition.target) * 100) : 0);
@@ -323,15 +348,16 @@ const DashboardView = {
       </div>
       <div v-if="t" class="card" style="margin-bottom:16px"><h3>Today's checklist</h3>
         <div class="grid g3">
-          <div class="todo" :class="{done: t.water.total_ml >= t.water.target_ml}"><div class="row between"><b>💧 Water</b><span class="small muted">{{ nf(t.water.total_ml/1000) }} / {{ nf(t.water.target_ml/1000) }} L</span></div>
+          <div class="todo" :class="{done: t.water.total_ml >= t.water.target_ml}"><div class="row between"><b><Icon name="droplet"/> Water</b><span class="small muted">{{ nf(t.water.total_ml/1000) }} / {{ nf(t.water.target_ml/1000) }} L</span></div>
             <div class="bar" style="margin:8px 0"><i :style="{width: Math.min(100, t.water.total_ml/t.water.target_ml*100)+'%', background:'var(--blue)'}"></i></div>
             <div class="row"><button class="btn ghost sm" @click="quickWater(250)">+250 ml</button><button class="btn ghost sm" @click="quickWater(500)">+500 ml</button></div></div>
-          <div v-if="t.creatine.opt_in" class="todo" :class="{done: t.creatine.taken}"><div class="row between"><b>⚡ Creatine</b><span class="small muted">{{ t.creatine.dose_g }} g</span></div>
+          <div v-if="t.creatine.opt_in" class="todo" :class="{done: t.creatine.taken}"><div class="row between"><b><Icon name="bolt"/> Creatine</b><span class="small muted">{{ t.creatine.dose_g }} g</span></div>
             <div style="margin-top:8px"><button class="btn sm" :class="{ghost: t.creatine.taken}" @click="toggleCreatine">{{ t.creatine.taken ? '✓ Taken (undo)' : 'Mark as taken' }}</button></div></div>
-          <div class="todo" :class="{done: t.weight.today_kg}"><b>⚖️ Weight</b><div class="small muted" style="margin:6px 0 8px">{{ t.weight.today_kg ? 'Logged today' : 'Not logged today' }}</div><button class="btn ghost sm" @click="go('body')">{{ t.weight.today_kg ? 'See trend' : 'Log weight' }}</button></div>
-          <div class="todo" :class="{done: t.workouts > 0}"><b>🏋️ Workout</b><div class="small muted" style="margin:6px 0 8px">{{ t.workouts > 0 ? 'Logged today' : 'Nothing logged yet' }}</div><button class="btn ghost sm" @click="go('workouts')">{{ t.workouts > 0 ? 'Add another' : 'Log workout' }}</button></div>
-          <div class="todo" :class="{done: t.meals_logged.length >= 3}"><b>🍽️ Meals</b><div class="small muted" style="margin:6px 0 8px">{{ t.meals_logged.length }} of {{ MEALS_N }} meals logged</div><button class="btn ghost sm" @click="go('nutrition')">Log a meal</button></div>
-          <div class="todo" :class="{done: t.sleep_logged}"><b>😴 Sleep</b><div class="small muted" style="margin:6px 0 8px">{{ t.sleep_logged ? "Last night's sleep is logged" : "Last night isn't logged yet" }}</div><button class="btn ghost sm" @click="go('sleep')">{{ t.sleep_logged ? 'See sleep' : 'Log sleep' }}</button></div>
+          <div class="todo" :class="{done: t.weight.today_kg}"><b><Icon name="scale"/> Weight</b><div class="small muted" style="margin:6px 0 8px">{{ t.weight.today_kg ? 'Logged today' : 'Not logged today' }}</div><button class="btn ghost sm" @click="go('body')">{{ t.weight.today_kg ? 'See trend' : 'Log weight' }}</button></div>
+          <div class="todo" :class="{done: t.workouts > 0}"><b><Icon name="dumbbell"/> Workout</b><div class="small muted" style="margin:6px 0 8px">{{ t.workouts > 0 ? 'Logged today' : 'Nothing logged yet' }}</div><button class="btn ghost sm" @click="go('workouts')">{{ t.workouts > 0 ? 'Add another' : 'Log workout' }}</button></div>
+          <div class="todo" :class="{done: t.meals_logged.length >= 3}"><b><Icon name="utensils"/> Meals</b><div class="small muted" style="margin:6px 0 8px">{{ t.meals_logged.length }} of {{ MEALS_N }} meals logged</div><button class="btn ghost sm" @click="go('nutrition')">Log a meal</button></div>
+          <div class="todo" :class="{over: t.caffeine.total_mg > t.caffeine.limit_mg}"><b><Icon name="coffee"/> Caffeine</b><div class="small muted" style="margin:6px 0 8px">{{ t.caffeine.total_mg }} / {{ t.caffeine.limit_mg }} mg today</div><button class="btn ghost sm" @click="go('nutrition')">Log caffeine</button></div>
+          <div class="todo" :class="{done: t.sleep_logged}"><b><Icon name="moon"/> Sleep</b><div class="small muted" style="margin:6px 0 8px">{{ t.sleep_logged ? "Last night's sleep is logged" : "Last night isn't logged yet" }}</div><button class="btn ghost sm" @click="go('sleep')">{{ t.sleep_logged ? 'See sleep' : 'Log sleep' }}</button></div>
         </div>
         <div class="small muted" style="margin-top:8px">A simple nudge list for the day. FitPulse doesn't send push notifications.</div></div>
       <div class="grid g4" style="margin-bottom:16px">
@@ -344,7 +370,7 @@ const DashboardView = {
       <Big3Card v-if="d.strength.big3" :data="d.strength.big3" :unit="d.weight_unit" style="margin-bottom:16px"/>
       <div class="grid g2" style="margin-bottom:16px">
 
-        <div class="card span2"><h3>Sessions per week</h3><BarChart :bars="sessBars" color="#c6ff3d" :target="d.workouts.weekly_goal" unit="sessions" label="Sessions per week"/></div>
+        <div class="card span2"><h3>Sessions per week</h3><BarChart :bars="sessBars" color="#3ee6b0" :target="d.workouts.weekly_goal" unit="sessions" label="Sessions per week"/></div>
       </div>
       <div class="card"><h3>Recent workouts</h3>
         <div v-if="!d.workouts.recent.length" class="empty"><b>No workouts logged yet</b>Start with one of your saved routines.</div>
@@ -401,7 +427,7 @@ const WorkoutsView = {
       try {
         const body = { session_date: draft.date, routine_name: draft.routine_name, notes: draft.notes, sets };
         if (draft.id) await api('/sessions/' + draft.id, { method: 'PUT', body }); else await api('/sessions', { method: 'POST', body });
-        toast(draft.id ? 'Workout updated' : 'Workout saved 💪'); resetDraft(); await loadSessions(); tab.value = 'history';
+        toast(draft.id ? 'Workout updated' : 'Workout saved'); resetDraft(); await loadSessions(); tab.value = 'history';
       } catch (e) { err.value = e.message; } finally { saving.value = false; }
     }
     function editSession(s) {
@@ -487,7 +513,7 @@ const WorkoutsView = {
       </div>
       <div v-if="!draft.blocks.length" class="empty"><b>Nothing added yet</b>Pick a saved routine above or add an exercise below.</div>
       <div v-for="(b,bi) in draft.blocks" :key="b.exercise_id" class="exblock">
-        <div class="row between"><div><b>{{ b.name }}</b> <span class="chip">{{ b.muscle }}</span><div v-if="b.hint" class="small muted">{{ b.hint }}</div></div><div class="row"><button class="btn ghost sm" :aria-label="'Watch demo: '+b.name" @click="demo(b.exercise_id, b.name)">▶ Demo</button><a class="btn ghost sm" :href="ytLinkFor(b.exercise_id, b.name)" target="_blank" rel="noopener noreferrer" :aria-label="b.name+' on YouTube (opens in a new tab)'">YouTube ↗</a><button class="iconbtn" :aria-label="'Remove '+b.name" @click="draft.blocks.splice(bi,1)">✕</button></div></div>
+        <div class="row between"><div><b>{{ b.name }}</b> <span class="chip">{{ b.muscle }}</span><div v-if="b.hint" class="small muted">{{ b.hint }}</div></div><div class="row"><button class="btn ghost sm" :aria-label="'Watch demo: '+b.name" @click="demo(b.exercise_id, b.name)"><Icon name="play"/> Demo</button><a class="btn ghost sm" :href="ytLinkFor(b.exercise_id, b.name)" target="_blank" rel="noopener noreferrer" :aria-label="b.name+' on YouTube (opens in a new tab)'">YouTube ↗</a><button class="iconbtn" :aria-label="'Remove '+b.name" @click="draft.blocks.splice(bi,1)">✕</button></div></div>
         <table class="sets"><thead><tr><th class="n">Set</th><th>Reps</th><th>Weight ({{ unit }})</th><th></th></tr></thead><tbody>
           <tr v-for="(s,si) in b.sets" :key="si"><td class="n">{{ si+1 }}</td>
             <td><input type="number" min="1" inputmode="numeric" v-model="s.repetitions" :aria-label="b.name+' set '+(si+1)+' reps'"></td>
@@ -513,7 +539,7 @@ const WorkoutsView = {
             <button class="btn ghost sm" @click="openSession = openSession===s.session_id ? null : s.session_id">{{ openSession===s.session_id ? 'Hide' : 'Details' }}</button></div></div>
         <div v-if="openSession===s.session_id" class="stack" style="margin-top:12px">
           <div v-for="[name, sets] in groupSets(s)" :key="name"><b>{{ name }}</b><div class="muted">{{ sets.map(x => x.repetitions+' × '+x.weight+' '+unit).join('  ·  ') }}</div></div>
-          <div v-if="s.notes" class="small muted">📝 {{ s.notes }}</div>
+          <div v-if="s.notes" class="small muted"><Icon name="note"/> {{ s.notes }}</div>
           <div class="row"><button class="btn ghost sm" @click="editSession(s)">Edit</button><button class="btn danger sm" @click="delSession(s)">Delete</button></div></div>
       </div></div>
     </div>
@@ -532,7 +558,7 @@ const WorkoutsView = {
         <div><button class="btn" :disabled="sp.key==='custom' ? !sp.muscles.length : !sp.days.length" @click="buildSplit">Create routines</button></div></div>
       <div v-if="showRB" class="card stack"><h3>{{ rb.id ? 'Edit routine' : 'New routine' }}</h3>
         <div class="grid g2"><div><label for="r-name">Name</label><input id="r-name" v-model="rb.name" placeholder="e.g. Upper A"></div><div><label for="r-notes">Notes</label><input id="r-notes" v-model="rb.notes"></div></div>
-        <ul class="list"><li v-for="(it,i) in rb.items" :key="it.exercise_id"><span class="grow"><b>{{ it.exercise_name }}</b> <span class="chip">{{ it.muscle_group }}</span> <button class="iconbtn" :aria-label="'Watch demo: '+it.exercise_name" @click="demo(it.exercise_id, it.exercise_name)">▶</button></span>
+        <ul class="list"><li v-for="(it,i) in rb.items" :key="it.exercise_id"><span class="grow"><b>{{ it.exercise_name }}</b> <span class="chip">{{ it.muscle_group }}</span> <button class="iconbtn" :aria-label="'Watch demo: '+it.exercise_name" @click="demo(it.exercise_id, it.exercise_name)"><Icon name="play"/></button></span>
           <input type="number" min="1" style="width:64px" v-model.number="it.target_sets" :aria-label="'Target sets for '+it.exercise_name"><span class="muted small">sets ×</span>
           <input type="number" min="1" style="width:64px" v-model.number="it.target_reps" :aria-label="'Target reps for '+it.exercise_name"><span class="muted small">reps</span>
           <button class="iconbtn" aria-label="Move up" @click="rbMove(i,-1)">↑</button><button class="iconbtn" aria-label="Move down" @click="rbMove(i,1)">↓</button><button class="iconbtn" aria-label="Remove" @click="rb.items.splice(i,1)">✕</button></li></ul>
@@ -541,7 +567,7 @@ const WorkoutsView = {
       <div v-if="!routines.length && !showRB" class="empty"><b>No routines yet</b>Create one to start workouts in two taps.</div>
       <div class="grid g2"><div v-for="r in routines" :key="r.routine_id" class="card stack">
         <div class="row between"><h2 style="margin:0">{{ r.routine_name }}</h2><span class="chip">{{ r.exercises.length }} exercises</span></div>
-        <ul class="list"><li v-for="e in r.exercises" :key="e.id"><span class="grow">{{ e.exercise_name }}</span><button class="iconbtn" :aria-label="'Watch demo: '+e.exercise_name" @click="demo(e.exercise_id, e.exercise_name)">▶</button><span class="muted small">{{ e.target_sets }} × {{ e.target_reps }}</span></li></ul>
+        <ul class="list"><li v-for="e in r.exercises" :key="e.id"><span class="grow">{{ e.exercise_name }}</span><button class="iconbtn" :aria-label="'Watch demo: '+e.exercise_name" @click="demo(e.exercise_id, e.exercise_name)"><Icon name="play"/></button><span class="muted small">{{ e.target_sets }} × {{ e.target_reps }}</span></li></ul>
         <div class="row"><button class="btn sm" @click="loadRoutine(r)">Start workout</button><button class="btn ghost sm" @click="editRoutine(r)">Edit</button><button class="btn danger sm" @click="delRoutine(r)">Delete</button></div></div></div>
     </div>
 
@@ -566,7 +592,7 @@ const WorkoutsView = {
       <div class="card"><div class="grid g3"><div><label for="l-q">Search</label><input id="l-q" v-model="lib.q" placeholder="Search exercises"></div>
         <div><label for="l-m">Muscle group</label><select id="l-m" v-model="lib.muscle"><option value="">All</option><option v-for="m in meta.muscles" :key="m">{{ m }}</option></select></div>
         <div><label for="l-e">Equipment</label><select id="l-e" v-model="lib.equipment"><option value="">All</option><option v-for="m in meta.equipment" :key="m">{{ m }}</option></select></div></div></div>
-      <div class="card"><div class="muted small" style="margin-bottom:6px">{{ filtered.length }} exercises</div><ul class="list"><li v-for="e in filtered" :key="e.exercise_id"><span class="grow">{{ e.exercise_name }} <span v-if="e.shared" class="chip accent">added by {{ e.author }}</span></span><button class="btn ghost sm" :aria-label="'Watch demo: '+e.exercise_name" @click="demo(e.exercise_id, e.exercise_name)">▶ Demo</button><a class="btn ghost sm" :href="ytLink(e)" target="_blank" rel="noopener noreferrer" :aria-label="e.exercise_name+' on YouTube (opens in a new tab)'">YouTube ↗</a><span class="chip">{{ e.muscle_group }}</span><span class="chip">{{ e.equipment }}</span><span v-if="e.shared" class="chip accent">added by {{ e.author }}</span></li></ul></div>
+      <div class="card"><div class="muted small" style="margin-bottom:6px">{{ filtered.length }} exercises</div><ul class="list"><li v-for="e in filtered" :key="e.exercise_id"><span class="grow">{{ e.exercise_name }} <span v-if="e.shared" class="chip accent">added by {{ e.author }}</span></span><button class="btn ghost sm" :aria-label="'Watch demo: '+e.exercise_name" @click="demo(e.exercise_id, e.exercise_name)"><Icon name="play"/> Demo</button><a class="btn ghost sm" :href="ytLink(e)" target="_blank" rel="noopener noreferrer" :aria-label="e.exercise_name+' on YouTube (opens in a new tab)'">YouTube ↗</a><span class="chip">{{ e.muscle_group }}</span><span class="chip">{{ e.equipment }}</span><span v-if="e.shared" class="chip accent">added by {{ e.author }}</span></li></ul></div>
       <div class="card stack"><h3>Add a custom exercise</h3><div class="small muted">New exercises are shared with everyone and show "added by {{ state.user.name }}". Each name exists only once, so search first.</div><div class="grid g3"><input v-model="ce.exercise_name" placeholder="Name" aria-label="Exercise name"><input v-model="ce.muscle_group" list="muscles" placeholder="Muscle group" aria-label="Muscle group"><input v-model="ce.equipment" list="equip" placeholder="Equipment" aria-label="Equipment"></div>
         <datalist id="muscles"><option v-for="m in meta.muscles" :key="m" :value="m"/></datalist><datalist id="equip"><option v-for="m in meta.equipment" :key="m" :value="m"/></datalist>
         <div><button class="btn" @click="addCustomExercise">Add exercise</button></div></div>
@@ -580,9 +606,15 @@ const NutritionView = {
   setup() {
     const date = ref(todayISO()), day = ref(null), err = ref('');
     const meals = ['breakfast', 'mid_morning', 'lunch', 'snacks', 'dinner'];
-    async function load() { try { day.value = await api('/food-logs?date=' + date.value); } catch (e) { err.value = e.message; } loadWater(); loadToday(); }
+    async function load() { try { day.value = await api('/food-logs?date=' + date.value); } catch (e) { err.value = e.message; } loadWater(); loadCaf(); loadToday(); }
     /* water + creatine */
     const water = ref(null), daily = ref(null), customMl = ref('');
+    const caf = ref(null), customMg = ref(''), cafBusy = ref(false);
+    async function loadCaf() { try { caf.value = await api('/caffeine?date=' + date.value); } catch (_) { /* optional */ } }
+    async function addCaf(mg, source) { err.value = ''; cafBusy.value = true; try { await api('/caffeine', { method: 'POST', body: { amount_mg: mg, source, log_date: date.value } }); await loadCaf(); } catch (e) { err.value = e.message; } finally { cafBusy.value = false; } }
+    async function delCaf(c) { await api('/caffeine/' + c.caffeine_id, { method: 'DELETE' }); await loadCaf(); }
+    const cafPct = computed(() => caf.value ? Math.min(100, caf.value.total_mg / caf.value.limit_mg * 100) : 0);
+    const cafColor = computed(() => !caf.value ? C_TEAL : caf.value.total_mg > caf.value.limit_mg ? C_PINK : caf.value.total_mg > caf.value.limit_mg * 0.75 ? C_ORANGE : C_TEAL);
     async function loadWater() { try { water.value = await api('/water?date=' + date.value); } catch (_) { /* optional */ } }
     async function loadToday() { try { daily.value = await api('/today?date=' + date.value); } catch (_) { /* optional */ } }
     async function addWater(ml) { err.value = ''; try { await api('/water', { method: 'POST', body: { amount_ml: ml, log_date: date.value } }); await loadWater(); } catch (e) { err.value = e.message; } }
@@ -638,7 +670,7 @@ const NutritionView = {
     async function loadHistory() { hist.value = await api('/food-logs/history?days=14'); }
     const histBars = computed(() => hist.value.map(h => ({ label: fmtDate(h.date), value: h.calories })));
     const protPoints = computed(() => hist.value.filter(h => h.protein > 0).map(h => ({ label: fmtDate(h.date), value: h.protein })));
-    return { editId, startEdit, cancelEdit, ringSegs, macroSegs, mealSegs, protPoints, water, daily, customMl, addWater, delWater, toggleCreatine, reportFood, date, day, err, meals, MEAL_LABELS, pct, over, macroRows, adding, q, cuisine, foods, cuisines, chosen, servings, openAdd, addEntry, delEntry, updServings, showCustom, cf, saveCustom, delCustom, histBars, nf, fmtLong, shift: n => (date.value = shiftDate(date.value, n)), today: todayISO, state };
+    return { caf, customMg, cafBusy, cafPct, cafColor, addCaf, delCaf, editId, startEdit, cancelEdit, ringSegs, macroSegs, mealSegs, protPoints, water, daily, customMl, addWater, delWater, toggleCreatine, reportFood, date, day, err, meals, MEAL_LABELS, pct, over, macroRows, adding, q, cuisine, foods, cuisines, chosen, servings, openAdd, addEntry, delEntry, updServings, showCustom, cf, saveCustom, delCustom, histBars, nf, fmtLong, shift: n => (date.value = shiftDate(date.value, n)), today: todayISO, state };
   },
   template: `
   <div>
@@ -661,22 +693,30 @@ const NutritionView = {
         <div class="card"><h3>Calories by meal</h3><DonutChart :segments="mealSegs" :size="170" :top="nf(Math.round(day.totals.calories))" bottom="kcal today" unit="kcal"/><div class="small muted" style="margin-top:6px">How today's calories are split across your meals.</div></div>
       </div>
       <div class="grid g2" style="margin-bottom:16px">
-        <div class="card"><h3>Calories, last 14 days</h3><BarChart :bars="histBars" :target="day.target" color="#c6ff3d" unit="kcal" label="Daily calories"/><div class="small muted">Dashed line = your target.</div></div>
-        <div class="card"><h3>Protein, last 14 days (g)</h3><LineChart :points="protPoints" color="#5cb8ff" unit="g" label="Daily protein"/><div v-if="day.targets.protein" class="small muted">Your target: {{ day.targets.protein }} g a day.</div></div>
+        <div class="card"><h3>Calories, last 14 days</h3><BarChart :bars="histBars" :target="day.target" color="#3ee6b0" unit="kcal" label="Daily calories"/><div class="small muted">Dashed line = your target.</div></div>
+        <div class="card"><h3>Protein, last 14 days (g)</h3><LineChart :points="protPoints" color="#5aa9ff" unit="g" label="Daily protein"/><div v-if="day.targets.protein" class="small muted">Your target: {{ day.targets.protein }} g a day.</div></div>
       </div>
       <div class="grid g2" style="margin-bottom:16px">
-        <div class="card"><h3>💧 Water</h3>
-          <div v-if="water"><div class="row between"><div class="stat">{{ nf(water.total_ml/1000) }}<small>/ {{ nf(water.target_ml/1000) }} L</small></div><div class="muted">{{ water.total_ml >= water.target_ml ? 'Goal reached 🎉' : nf((water.target_ml - water.total_ml)/1000) + ' L to go' }}</div></div>
+        <div class="card"><h3><Icon name="droplet"/> Water</h3>
+          <div v-if="water"><div class="row between"><div class="stat">{{ nf(water.total_ml/1000) }}<small>/ {{ nf(water.target_ml/1000) }} L</small></div><div class="muted">{{ water.total_ml >= water.target_ml ? 'Goal reached' : nf((water.target_ml - water.total_ml)/1000) + ' L to go' }}</div></div>
             <div class="bar" style="margin-top:10px"><i :style="{width: Math.min(100, water.total_ml/water.target_ml*100)+'%', background:'var(--blue)'}"></i></div>
             <div class="row wrap" style="margin-top:10px"><button class="btn ghost sm" @click="addWater(250)">+250 ml</button><button class="btn ghost sm" @click="addWater(500)">+500 ml</button><button class="btn ghost sm" @click="addWater(1000)">+1 L</button>
               <input type="number" min="10" max="2000" inputmode="numeric" v-model.number="customMl" placeholder="ml" style="width:90px" aria-label="Custom water amount in ml"><button class="btn ghost sm" :disabled="!customMl" @click="addWater(customMl); customMl=''">Add</button></div>
             <div v-if="water.entries.length" class="row wrap" style="margin-top:8px"><span v-for="w in water.entries" :key="w.water_id" class="chip">{{ w.amount_ml }} ml <button class="iconbtn" style="padding:0 4px;min-width:0;min-height:0" :aria-label="'Remove '+w.amount_ml+' ml'" @click="delWater(w)">✕</button></span></div>
             <div class="small muted" style="margin-top:10px">Your target comes from your goal and weight (change it in Settings). Needs vary with heat and sweat. Drink to thirst and don't force large amounts.</div></div>
           <div v-else class="muted">Loading…</div></div>
-        <div v-if="state.user.creatine_opt && daily" class="card"><h3>⚡ Creatine</h3>
+        <div v-if="state.user.creatine_opt && daily" class="card"><h3><Icon name="bolt"/> Creatine</h3>
           <div class="row between"><div class="stat">{{ daily.creatine.dose_g }}<small>g</small></div><button class="btn" :class="{ghost: daily.creatine.taken}" @click="toggleCreatine">{{ daily.creatine.taken ? '✓ Taken (undo)' : 'Mark as taken' }}</button></div>
           <div class="small muted" style="margin-top:10px">Your body makes and gets roughly 2 g a day from food, so a common plan is a 3 g supplement (3–5 g is the usual range), taken at any consistent time. Optional. Ask a doctor first if you have kidney problems or take medication. Not medical advice.</div></div>
-        <div v-else class="card"><h3>⚡ Creatine tracker</h3><div class="muted">Optional: add a daily creatine checklist (a 3 g supplement on top of the ~2 g your body and food provide) in <a href="#settings">Settings</a>.</div></div>
+        <div v-else class="card"><h3><Icon name="bolt"/> Creatine tracker</h3><div class="muted">Optional: add a daily creatine checklist (a 3 g supplement on top of the ~2 g your body and food provide) in <a href="#settings">Settings</a>.</div></div>
+        <div class="card"><h3><Icon name="coffee"/> Caffeine</h3>
+          <div v-if="caf"><div class="row between"><div class="stat">{{ caf.total_mg }}<small>/ {{ caf.limit_mg }} mg</small></div><div class="muted">{{ caf.total_mg > caf.limit_mg ? (caf.total_mg - caf.limit_mg) + ' mg over' : (caf.limit_mg - caf.total_mg) + ' mg left' }}</div></div>
+            <div class="bar" style="margin-top:10px"><i :style="{width: cafPct+'%', background: cafColor}"></i></div>
+            <div class="row wrap" style="margin-top:10px"><button v-for="p in caf.presets" :key="p.name" class="btn ghost sm" :disabled="cafBusy" :title="p.detail" @click="addCaf(p.mg, p.name)">{{ p.name }} <span class="muted">{{ p.mg }}</span></button></div>
+            <div class="row" style="margin-top:10px"><input type="number" min="1" max="1000" inputmode="numeric" v-model.number="customMg" placeholder="mg" style="width:90px" aria-label="Custom caffeine amount in mg"><button class="btn ghost sm" :disabled="!customMg" @click="addCaf(customMg, 'Custom'); customMg=''">Add</button></div>
+            <div v-if="caf.entries.length" class="row wrap" style="margin-top:8px"><span v-for="c in caf.entries" :key="c.caffeine_id" class="chip">{{ c.source }} {{ c.amount_mg }} mg <button class="iconbtn" style="padding:0 4px;min-width:0;min-height:0" :aria-label="'Remove '+c.source" @click="delCaf(c)">✕</button></span></div>
+            <div class="small muted" style="margin-top:10px">Amounts are typical (a 240 ml coffee has roughly 95 mg), so check labels, especially pre-workouts. About 400 mg a day is the usual limit for healthy adults; people who are pregnant, breastfeeding or sensitive are normally advised to have less (change your limit in Settings). Caffeine late in the day can cost you sleep. Not medical advice.</div></div>
+          <div v-else class="muted">Loading…</div></div>
       </div>
       <div class="notice warn" style="margin-bottom:16px">Nutrition values are <b>estimates</b> and vary by recipe, portion size and preparation method. Use custom foods for your own recipes. FitPulse is a logging tool, not medical advice.</div>
       <div class="grid g2">
@@ -746,7 +786,7 @@ const SleepView = {
         <div><button class="btn" @click="save">Save sleep</button></div><div class="small muted">Logging the same date again updates that night.</div></div>
       <div class="stack">
         <div class="grid g2"><div class="card"><h3>7-day average</h3><div class="stat">{{ hm(avg7) }}</div><div class="small muted">goal {{ target }} h</div></div><div class="card"><h3>30-day average</h3><div class="stat">{{ hm(avg30) }}</div></div></div>
-        <div class="card"><h3>Last 7 nights (hours)</h3><BarChart :bars="week" :target="target" color="#8b7bff" unit="h" label="Sleep duration, last 7 nights"/><div class="small muted">Dashed line = your sleep goal.</div></div>
+        <div class="card"><h3>Last 7 nights (hours)</h3><BarChart :bars="week" :target="target" color="#a78bfa" unit="h" label="Sleep duration, last 7 nights"/><div class="small muted">Dashed line = your sleep goal.</div></div>
       </div>
     </div>
     <div class="card" style="margin-top:16px"><h3>History</h3>
@@ -874,7 +914,7 @@ const SettingsView = {
         <div class="notice"><b>{{ result.goal === 'cut' ? 'Cutting' : result.goal === 'bulk' ? 'Bulking' : 'Maintaining' }}:</b> about {{ nf(result.tdee) }} kcal keeps your weight steady. Your target is <b>{{ nf(result.calories) }} kcal</b>
           <span v-if="result.goal!=='maintain'"> (about {{ Math.abs(result.est_weekly_change_kg) }} kg {{ result.est_weekly_change_kg < 0 ? 'loss' : 'gain' }} per week as a rough guide)</span>.</div>
         <div class="macros"><div><span class="dot" style="background:var(--accent)"></span>Calories<b>{{ nf(result.calories) }}</b></div><div><span class="dot" style="background:var(--blue)"></span>Protein<b>{{ result.protein }} g</b></div><div><span class="dot" style="background:var(--orange)"></span>Carbs<b>{{ result.carbs }} g</b></div><div><span class="dot" style="background:var(--pink)"></span>Fats<b>{{ result.fat }} g</b></div></div>
-        <div class="small"><b>💧 Water:</b> about {{ nf(result.water_ml/1000) }} L a day for this goal. <span v-if="state.user.creatine_opt || f.creatine_opt"><b>⚡ Creatine:</b> {{ result.creatine_g }} g a day (on top of the ~2 g your body and food provide).</span></div>
+        <div class="small"><b><Icon name="droplet"/> Water:</b> about {{ nf(result.water_ml/1000) }} L a day for this goal. <span v-if="state.user.creatine_opt || f.creatine_opt"><b><Icon name="bolt"/> Creatine:</b> {{ result.creatine_g }} g a day (on top of the ~2 g your body and food provide).</span></div>
         <div v-for="n in result.notes" :key="n" class="notice warn small">{{ n }}</div>
         <div class="small muted">Method: {{ result.method }} Protein {{ result.protein_per_kg }} g per kg; fat at least 0.8 g per kg and 25% of calories; carbs fill the rest. These are estimates for healthy adults, not medical advice.</div>
         <div><button class="btn" @click="applyTargets">Use these targets</button></div>
@@ -884,6 +924,7 @@ const SettingsView = {
       <div class="grid g2"><div><label for="st-n">Name</label><input id="st-n" v-model="f.name"></div><div><label>Email</label><input :value="f.email" disabled></div>
         <div><label for="st-c">Daily calorie target (kcal)</label><input id="st-c" type="number" min="800" max="6000" v-model.number="f.calorie_target"></div>
         <div><label for="st-u">Weight unit</label><select id="st-u" v-model="f.weight_unit"><option value="kg">Kilograms (kg)</option><option value="lb">Pounds (lb)</option></select></div>
+        <div><label for="st-c">Daily caffeine limit (mg)</label><input id="st-c" type="number" min="50" max="800" step="10" inputmode="numeric" v-model.number="f.caffeine_limit_mg" placeholder="400"></div>
         <div><label for="st-w">Water target (ml, blank = automatic)</label><input id="st-w" type="number" min="500" max="8000" step="50" inputmode="numeric" v-model.number="f.water_target_ml" placeholder="auto"></div>
         <div><label for="st-cr">Creatine tracker (optional)</label><select id="st-cr" v-model="f.creatine_opt"><option :value="false">Off</option><option :value="true">On: daily checklist</option></select></div>
         <div v-if="f.creatine_opt"><label for="st-cd">Creatine dose (g per day)</label><select id="st-cd" v-model.number="f.creatine_dose_g"><option :value="3">3 g (adds to the ~2 g from body and food)</option><option :value="4">4 g</option><option :value="5">5 g</option></select></div>
@@ -918,7 +959,7 @@ const SettingsView = {
 const App = {
   components: { AuthView, DashboardView, WorkoutsView, NutritionView, SleepView, BodyView, SettingsView },
   setup() {
-    const pages = [['dashboard', 'Dashboard', '📊'], ['workouts', 'Workouts', '🏋️'], ['nutrition', 'Nutrition', '🥗'], ['sleep', 'Sleep', '😴'], ['body', 'Body', '⚖️'], ['settings', 'Settings', '⚙️']];
+    const pages = [['dashboard', 'Dashboard', 'dashboard'], ['workouts', 'Workouts', 'dumbbell'], ['nutrition', 'Nutrition', 'utensils'], ['sleep', 'Sleep', 'moon'], ['body', 'Body', 'scale'], ['settings', 'Settings', 'settings']];
     const page = ref((location.hash || '#dashboard').slice(1));
     if (!pages.some(p => p[0] === page.value)) page.value = 'dashboard';
     watch(page, p => { location.hash = p; window.scrollTo(0, 0); });
@@ -933,13 +974,13 @@ const App = {
   <div v-else-if="!state.user" class="authwrap"><div class="muted">Loading…</div></div>
   <div v-else class="shell">
     <aside class="side"><div class="logo">Fit<b>Pulse</b></div>
-      <nav class="nav" aria-label="Main"><button v-for="p in pages" :key="p[0]" :class="{on:page===p[0]}" :aria-current="page===p[0] ? 'page' : null" @click="page=p[0]"><span aria-hidden="true">{{ p[2] }}</span>{{ p[1] }}</button></nav>
+      <nav class="nav" aria-label="Main"><button v-for="p in pages" :key="p[0]" :class="{on:page===p[0]}" :aria-current="page===p[0] ? 'page' : null" @click="page=p[0]"><span aria-hidden="true"><Icon :name="p[2]"/></span>{{ p[1] }}</button></nav>
       <div class="small muted" style="padding:0 10px 8px">{{ state.user.email }}</div><button class="btn ghost sm" @click="logout">Log out</button></aside>
     <main class="main">
       <DashboardView v-if="page==='dashboard'" :key="'d'+state.user.weight_unit" @go="p => page=p"/>
       <WorkoutsView v-else-if="page==='workouts'"/><NutritionView v-else-if="page==='nutrition'"/><SleepView v-else-if="page==='sleep'"/><BodyView v-else-if="page==='body'"/><SettingsView v-else/>
     </main>
-    <nav class="tabbar" aria-label="Main (mobile)"><button v-for="p in pages" :key="p[0]" :class="{on:page===p[0]}" @click="page=p[0]"><span aria-hidden="true">{{ p[2] }}</span>{{ p[1] }}</button></nav>
+    <nav class="tabbar" aria-label="Main (mobile)"><button v-for="p in pages" :key="p[0]" :class="{on:page===p[0]}" @click="page=p[0]"><span aria-hidden="true"><Icon :name="p[2]"/></span>{{ p[1] }}</button></nav>
   </div>
   <div v-if="state.video" class="modal" @click.self="state.video=null" role="dialog" aria-modal="true" aria-label="Exercise demo video">
     <div class="card modalcard stack">
@@ -953,4 +994,4 @@ const App = {
   <div v-if="state.toast" class="toast" role="status">{{ state.toast }}</div>`,
 };
 
-createApp(App).mount('#app');
+createApp(App).component('Icon', Icon).mount('#app');

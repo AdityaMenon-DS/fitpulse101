@@ -35,3 +35,4 @@ CREATE TABLE IF NOT EXISTS food_reports (
 CREATE INDEX IF NOT EXISTS idx_weight_user_date ON weight_logs(user_id, log_date);
 CREATE INDEX IF NOT EXISTS idx_water_user_date ON water_logs(user_id, log_date);
 CREATE INDEX IF NOT EXISTS idx_creatine_user_date ON creatine_logs(user_id, log_date);
+
